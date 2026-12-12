@@ -1,0 +1,3916 @@
+﻿
+=== FILE: frmMainAdmin.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Forms.Admin.Views;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin;
+
+/// <summary>
+/// Màn hình chính Quản trị (frmMainAdmin): ẩn/hiện menu theo đúng phân quyền Admin, Staff, Support (Mục 4.2 & 5.11).
+/// </summary>
+public class frmMainAdmin : Form
+{
+    private readonly DoubleBufferedPanel _pnlContent;
+    private readonly FlowLayoutPanel _menuFlow;
+    private readonly Label _lblPageTitle;
+    private readonly List<ModernButton> _menuButtons = new();
+
+    private readonly formTongQuan _dashboardForm;
+    private readonly formQuanLyChuyenXe _tripsForm;
+    private readonly formQuanLyTuyenXe _routesForm;
+    private readonly formQuanLyXe _vehiclesForm;
+    private readonly formGhe _seatsForm;
+    private readonly formQuanLyVe _ticketsForm;
+    private readonly formQuanLyTruyCap _staffForm;
+    private readonly formTraCuuKhachHang _customersForm;
+    private readonly formHoTroKhachHang _supportForm;
+    private readonly formDoanhThu _revenueForm;
+
+    public frmMainAdmin()
+    {
+        string role = SessionManager.CurrentUser?.Role ?? UserRoles.Admin;
+
+        Text = $"BusBooking Admin Panel - [{role}]";
+        Size = new Size(1360, 840);
+        MinimumSize = new Size(1180, 720);
+        StartPosition = FormStartPosition.CenterScreen;
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        DoubleBuffered = true;
+        FormRoundingHelper.Apply(this, 14);
+
+        var pnlSidebar = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Left,
+            Width = 256,
+            BackColor = AppTheme.SidebarBg,
+            Padding = new Padding(14, 18, 14, 16)
+        };
+
+        var brandPanel = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 64,
+            BackColor = AppTheme.SidebarBg
+        };
+        var brandIconWrap = new RoundedCardPanel
+        {
+            Size = new Size(36, 36),
+            CornerRadius = 10,
+            SurfaceColor = Color.FromArgb(49, 46, 129),
+            BorderColor = Color.FromArgb(99, 102, 241),
+            BorderThickness = 1,
+            Location = new Point(6, 10),
+            Padding = new Padding(6)
+        };
+        brandIconWrap.Controls.Add(new IconPictureBox
+        {
+            Dock = DockStyle.Fill,
+            IconChar = IconChar.Bus,
+            IconSize = 18,
+            IconColor = Color.FromArgb(199, 210, 254),
+            BackColor = Color.Transparent,
+            SizeMode = PictureBoxSizeMode.CenterImage
+        });
+        brandPanel.Controls.Add(brandIconWrap);
+        brandPanel.Controls.Add(new Label
+        {
+            Text = "BusBooking",
+            Font = new Font("Segoe UI", 16f, FontStyle.Bold),
+            ForeColor = Color.White,
+            BackColor = AppTheme.SidebarBg,
+            AutoSize = true,
+            Location = new Point(48, 6)
+        });
+        var bottomUserPanel = new RoundedCardPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 104,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.SidebarHover,
+            BorderThickness = 0,
+            Padding = new Padding(12)
+        };
+        bottomUserPanel.Controls.Add(new Label
+        {
+            Text = SessionManager.CurrentUser?.FullName ?? "Nhân viên",
+            Font = AppTheme.BodyBoldFont,
+            ForeColor = Color.White,
+            BackColor = AppTheme.SidebarHover,
+            AutoEllipsis = true,
+            Location = new Point(12, 10),
+            Size = new Size(204, 22)
+        });
+        bottomUserPanel.Controls.Add(new Label
+        {
+            Text = $"Vai trò: {role}",
+            Font = AppTheme.CaptionFont,
+            ForeColor = AppTheme.SidebarMuted,
+            BackColor = AppTheme.SidebarHover,
+            AutoSize = true,
+            Location = new Point(12, 34)
+        });
+        var btnLogout = new ModernButton
+        {
+            Text = "Đăng xuất",
+            Icon = IconChar.SignOutAlt,
+            IconSize = 13,
+            FillColor = Color.FromArgb(127, 29, 29),
+            HoverColor = Color.FromArgb(185, 28, 28),
+            ForeColor = Color.White,
+            CornerRadius = 8,
+            Location = new Point(12, 60),
+            Size = new Size(204, 34)
+        };
+        btnLogout.Click += async (_, _) => await LogoutAsync();
+        bottomUserPanel.Controls.Add(btnLogout);
+
+        _menuFlow = new DoubleBufferedFlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            AutoScroll = true,
+            BackColor = AppTheme.SidebarBg,
+            Padding = new Padding(0, 8, 0, 8)
+        };
+
+        pnlSidebar.Controls.Add(_menuFlow);
+        pnlSidebar.Controls.Add(bottomUserPanel);
+        pnlSidebar.Controls.Add(brandPanel);
+
+        var pnlTop = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 64,
+            Width = 1040,
+            BackColor = AppTheme.CardSurface,
+            Padding = new Padding(24, 14, 24, 14)
+        };
+        pnlTop.Paint += (_, e) =>
+        {
+            using var pen = new Pen(AppTheme.CardBorder);
+            e.Graphics.DrawLine(pen, 0, pnlTop.Height - 1, pnlTop.Width, pnlTop.Height - 1);
+        };
+
+        _lblPageTitle = new Label
+        {
+            Text = "Tổng quan hệ thống",
+            Font = AppTheme.TitleFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            UseMnemonic = false,
+            AutoSize = true,
+            Location = new Point(24, 15)
+        };
+
+        var roleBadge = new BadgeLabel
+        {
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(pnlTop.Width - 110, 19)
+        };
+        roleBadge.SetColors(role, AppTheme.PrimarySoft, AppTheme.Primary);
+
+        pnlTop.Controls.AddRange(new Control[] { _lblPageTitle, roleBadge });
+        pnlTop.Resize += (_, _) =>
+        {
+            roleBadge.Location = new Point(pnlTop.Width - roleBadge.Width - 22, 19);
+        };
+
+        _pnlContent = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Fill,
+            BackColor = AppTheme.CanvasBg
+        };
+
+        _dashboardForm = PrepareChildForm(new formTongQuan());
+        _tripsForm = PrepareChildForm(new formQuanLyChuyenXe());
+        _routesForm = PrepareChildForm(new formQuanLyTuyenXe());
+        _vehiclesForm = PrepareChildForm(new formQuanLyXe());
+        _seatsForm = PrepareChildForm(new formGhe());
+        _ticketsForm = PrepareChildForm(new formQuanLyVe());
+        _staffForm = PrepareChildForm(new formQuanLyTruyCap());
+        _customersForm = PrepareChildForm(new formTraCuuKhachHang());
+        _supportForm = PrepareChildForm(new formHoTroKhachHang());
+        _revenueForm = PrepareChildForm(new formDoanhThu());
+
+        _pnlContent.Controls.AddRange(new Control[]
+        {
+            _dashboardForm, _tripsForm, _routesForm, _vehiclesForm, _seatsForm,
+            _ticketsForm, _staffForm, _customersForm, _supportForm, _revenueForm
+        });
+
+        var navDashboard = AddMenuItem("Tổng quan", IconChar.TachometerAlt, async () =>
+        {
+            ShowPage(_dashboardForm, "Tổng quan hệ thống");
+            await _dashboardForm.LoadAsync();
+        });
+
+        ModernButton? navSeats = null;
+        if (role == UserRoles.Admin || role == UserRoles.Staff)
+        {
+            AddMenuItem("Quản lý chuyến xe", IconChar.Bus, async () =>
+            {
+                ShowPage(_tripsForm, "Quản lý chuyến xe");
+                await _tripsForm.LoadAsync();
+            });
+            AddMenuItem("Quản lý tuyến xe", IconChar.Route, async () =>
+            {
+                ShowPage(_routesForm, "Quản lý tuyến xe");
+                await _routesForm.LoadAsync();
+            });
+            AddMenuItem("Xe & Bảo trì", IconChar.Wrench, async () =>
+            {
+                ShowPage(_vehiclesForm, "Quản lý xe & lịch bảo trì");
+                await _vehiclesForm.LoadAsync();
+            });
+        }
+
+        if (role == UserRoles.Admin || role == UserRoles.Staff || role == UserRoles.Support)
+        {
+            navSeats = AddMenuItem("Sơ đồ ghế", IconChar.Chair, async () =>
+            {
+                ShowPage(_seatsForm, "Quản lý sơ đồ ghế & bán vé nhanh");
+                await _seatsForm.LoadAsync();
+            });
+            AddMenuItem("Quản lý vé", IconChar.TicketAlt, async () =>
+            {
+                ShowPage(_ticketsForm, "Quản lý vé & Đặt vé tại quầy");
+                await _ticketsForm.LoadAsync();
+            });
+        }
+
+        AddMenuItem("Tra cứu khách hàng", IconChar.Users, async () =>
+        {
+            ShowPage(_customersForm, "Tra cứu thông tin khách hàng");
+            await _customersForm.LoadAsync();
+        });
+
+        if (role == UserRoles.Admin || role == UserRoles.Support)
+        {
+            AddMenuItem("Hỗ trợ khách hàng", IconChar.Headset, async () =>
+            {
+                ShowPage(_supportForm, "Trung tâm hỗ trợ khách hàng");
+                await _supportForm.LoadAsync();
+            });
+        }
+
+        if (role == UserRoles.Admin)
+        {
+            AddMenuItem("Quyền truy cập", IconChar.ShieldAlt, async () =>
+            {
+                ShowPage(_staffForm, "Quản lý tài khoản & phân quyền");
+                await _staffForm.LoadAsync();
+            });
+            AddMenuItem("Báo cáo doanh thu", IconChar.ChartBar, async () =>
+            {
+                ShowPage(_revenueForm, "Báo cáo doanh thu Online & Trực tiếp");
+                await _revenueForm.LoadAsync();
+            });
+        }
+
+        _tripsForm.ViewTripSeatsRequested += async tripId =>
+        {
+            if (navSeats != null) SetActiveMenu(navSeats);
+            ShowPage(_seatsForm, "Quản lý sơ đồ ghế & bán vé nhanh");
+            await _seatsForm.LoadAsync(tripId);
+        };
+
+        var mainArea = new DoubleBufferedPanel { Dock = DockStyle.Fill, BackColor = AppTheme.CanvasBg };
+        mainArea.Controls.Add(_pnlContent);
+        mainArea.Controls.Add(pnlTop);
+
+        Controls.Add(mainArea);
+        Controls.Add(pnlSidebar);
+
+        SignalRService.Instance.MessageReceived += OnSupportMessage;
+
+        FormClosed += (_, _) =>
+        {
+            SignalRService.Instance.MessageReceived -= OnSupportMessage;
+        };
+
+        SetActiveMenu(navDashboard);
+        ShowPage(_dashboardForm, "Tổng quan hệ thống");
+        Load += async (_, _) =>
+        {
+            await SignalRService.Instance.StartAsync();
+            await _dashboardForm.LoadAsync();
+        };
+    }
+
+    private static TForm PrepareChildForm<TForm>(TForm form) where TForm : Form
+    {
+        form.TopLevel = false;
+        form.FormBorderStyle = FormBorderStyle.None;
+        form.Dock = DockStyle.Fill;
+        return form;
+    }
+
+    private ModernButton AddMenuItem(string text, IconChar icon, Func<Task> onClick)
+    {
+        var btn = new ModernButton
+        {
+            Text = "  " + text,
+            Icon = icon,
+            IconSize = 15,
+            FillColor = AppTheme.SidebarBg,
+            HoverColor = AppTheme.SidebarHover,
+            ForeColor = AppTheme.SidebarMuted,
+            CornerRadius = 10,
+            Size = new Size(226, 44),
+            Margin = new Padding(0, 0, 0, 6),
+            TextAlign = ContentAlignment.MiddleLeft
+        };
+        btn.Click += async (_, _) =>
+        {
+            SetActiveMenu(btn);
+            await onClick();
+        };
+        _menuButtons.Add(btn);
+        _menuFlow.Controls.Add(btn);
+        return btn;
+    }
+
+    private void SetActiveMenu(ModernButton active)
+    {
+        foreach (var btn in _menuButtons)
+        {
+            bool selected = btn == active;
+            btn.FillColor = selected ? AppTheme.SidebarActive : AppTheme.SidebarBg;
+            btn.HoverColor = selected ? AppTheme.SidebarActive : AppTheme.SidebarHover;
+            btn.ForeColor = selected ? Color.White : AppTheme.SidebarMuted;
+            btn.Invalidate();
+        }
+    }
+
+    private void ShowPage(Form target, string title)
+    {
+        _lblPageTitle.Text = title;
+        foreach (Control c in _pnlContent.Controls)
+        {
+            c.Visible = c == target;
+        }
+        target.Show();
+        target.BringToFront();
+    }
+
+    private void OnSupportMessage(SupportMessageDto msg) 
+        => SignalRService.SafeInvoke(this, () => _supportForm.AppendRealtimeMessage(msg));
+
+    private async Task LogoutAsync()
+    {
+        await SignalRService.Instance.StopAsync();
+        await ApiClient.LogoutAsync();
+        SessionManager.Logout();
+        this.Close();
+    }
+}
+
+
+=== FILE: frmAddStaff.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+
+namespace BusBooking.Client.Forms.Admin.Dialogs;
+
+public class frmAddStaff : Form
+{
+    private readonly ModernTextBox _txtFullName;
+    private readonly ModernTextBox _txtEmail;
+    private readonly ModernTextBox _txtPassword;
+    private readonly ComboBox _cboRole;
+
+    public CreateStaffRequest RequestData => new()
+    {
+        FullName = _txtFullName.Text.Trim(),
+        Email = _txtEmail.Text.Trim(),
+        Password = _txtPassword.Text,
+        Role = _cboRole.SelectedItem?.ToString() ?? "Staff"
+    };
+
+    public frmAddStaff()
+    {
+        Text = "Thêm nhân viên";
+        Size = new Size(420, 340);
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        BackColor = AppTheme.CardSurface;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(20);
+
+        var layout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 5,
+            BackColor = AppTheme.CardSurface
+        };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        for (int i = 0; i < 4; i++)
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        _txtFullName = new ModernTextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 4) };
+        _txtEmail = new ModernTextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 4) };
+        _txtPassword = new ModernTextBox { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 4), UseSystemPasswordChar = true };
+        _cboRole = new ComboBox
+        {
+            Dock = DockStyle.Fill,
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Margin = new Padding(0, 8, 0, 8)
+        };
+        _cboRole.Items.AddRange(new object[] { "Staff", "Support" });
+        _cboRole.SelectedIndex = 0;
+
+        layout.Controls.Add(new Label { Text = "Họ và tên:", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 0);
+        layout.Controls.Add(_txtFullName, 1, 0);
+        layout.Controls.Add(new Label { Text = "Email:", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 1);
+        layout.Controls.Add(_txtEmail, 1, 1);
+        layout.Controls.Add(new Label { Text = "Mật khẩu:", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 2);
+        layout.Controls.Add(_txtPassword, 1, 2);
+        layout.Controls.Add(new Label { Text = "Vai trò:", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, 3);
+        layout.Controls.Add(_cboRole, 1, 3);
+
+        var btnPanel = new FlowLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            FlowDirection = FlowDirection.RightToLeft,
+            Height = 44,
+            BackColor = AppTheme.CardSurface
+        };
+
+        var btnSave = new ModernButton
+        {
+            Text = "Lưu",
+            FillColor = AppTheme.Primary,
+            HoverColor = AppTheme.PrimaryHover,
+            ForeColor = Color.White,
+            Size = new Size(96, 36),
+            DialogResult = DialogResult.OK
+        };
+        var btnCancel = new ModernButton
+        {
+            Text = "Hủy",
+            FillColor = AppTheme.PrimarySoft,
+            HoverColor = Color.FromArgb(219, 234, 254),
+            ForeColor = AppTheme.Primary,
+            Size = new Size(96, 36),
+            Margin = new Padding(0, 0, 8, 0),
+            DialogResult = DialogResult.Cancel
+        };
+
+        btnPanel.Controls.Add(btnSave);
+        btnPanel.Controls.Add(btnCancel);
+
+        Controls.Add(layout);
+        Controls.Add(btnPanel);
+        AcceptButton = btnSave;
+        CancelButton = btnCancel;
+    }
+}
+
+
+
+=== FILE: frmCounterBooking.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Dialogs;
+
+/// <summary>
+/// Đặt vé mới tại quầy (formDatVeMoi) với sơ đồ chọn ghế trực quan + thông tin hành khách (Kênh Trực tiếp).
+/// </summary>
+public class formDatVeMoi : Form
+{
+    private readonly int? _presetTripId;
+    private readonly int? _presetSeatId;
+
+    private readonly BusChassisControl _chassis;
+    private readonly ComboBox _cbTrip;
+    private readonly Label _lblSeats;
+    private readonly Label _lblTotal;
+    private readonly ComboBox _cbPickup;
+    private readonly ComboBox _cbDropoff;
+    private readonly ModernTextBox _txtName;
+    private readonly ModernTextBox _txtPhone;
+    private readonly ModernTextBox _txtEmail;
+    private readonly ModernButton _btnCreate;
+    private bool _suppressTripEvent;
+    private List<TripSeatDto> _selectedSeats = new(); // Các ghế mình đang giữ
+    private int _tripId;       // Chuyến đang xem
+    private int _loadVersion;  // Bỏ qua kết quả tải cũ khi có lần tải mới hơn
+
+    public formDatVeMoi(int? presetTripId = null, int? presetSeatId = null)
+    {
+        _presetTripId = presetTripId;
+        _presetSeatId = presetSeatId;
+
+        Text = "Đặt vé mới tại quầy (Trực tiếp)";
+        Size = new Size(1060, 720);
+        MinimumSize = new Size(980, 660);
+        StartPosition = FormStartPosition.CenterParent;
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(18);
+        DoubleBuffered = true;
+        FormRoundingHelper.Apply(this, 14);
+
+        var rightCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Right,
+            Width = 380,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder
+        };
+
+        rightCard.Controls.Add(new Label
+        {
+            Text = "Thông tin xuất vé tại quầy",
+            Font = AppTheme.SectionFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            AutoSize = true,
+            Location = new Point(20, 16)
+        });
+
+        int y = 56;
+        rightCard.Controls.Add(UiHelper.CreateFieldLabel("CHỌN CHUYẾN SẮP KHỞI HÀNH", 20, y));
+        _cbTrip = UiHelper.CreateStyledComboBox(20, y + 20, 336);
+        _cbTrip.SelectedIndexChanged += async (_, _) =>
+        {
+            if (!_suppressTripEvent && _cbTrip.SelectedItem is TripSelectItem item)
+                await ChangeTripAsync(item.TripId);
+        };
+        rightCard.Controls.Add(_cbTrip);
+
+        y += 62;
+        rightCard.Controls.Add(UiHelper.CreateFieldLabel("GHẾ ĐANG CHỌN (NHẤN TRÊN SƠ ĐỒ)", 20, y));
+        _lblSeats = new Label
+        {
+            Font = AppTheme.BodyFont,
+            ForeColor = AppTheme.PrimaryDark,
+            BackColor = AppTheme.CardSurface,
+            Location = new Point(20, y + 20),
+            Size = new Size(336, 28),
+            AutoEllipsis = true
+        };
+        rightCard.Controls.Add(_lblSeats);
+
+        y += 62;
+        rightCard.Controls.Add(UiHelper.CreateFieldLabel("ĐIỂM ĐÓN", 20, y));
+        _cbPickup = UiHelper.CreateStyledComboBox(20, y + 20, 336);
+        rightCard.Controls.Add(_cbPickup);
+
+        y += 62;
+        rightCard.Controls.Add(UiHelper.CreateFieldLabel("ĐIỂM TRẢ", 20, y));
+        _cbDropoff = UiHelper.CreateStyledComboBox(20, y + 20, 336);
+        rightCard.Controls.Add(_cbDropoff);
+
+        y += 62;
+        rightCard.Controls.Add(UiHelper.CreateFieldLabel("HỌ TÊN HÀNH KHÁCH", 20, y));
+        _txtName = new ModernTextBox { Location = new Point(20, y + 20), Size = new Size(336, 38), Icon = IconChar.User };
+        rightCard.Controls.Add(_txtName);
+
+        y += 66;
+        rightCard.Controls.Add(UiHelper.CreateFieldLabel("SỐ ĐIỆN THOẠI", 20, y));
+        _txtPhone = new ModernTextBox { Location = new Point(20, y + 20), Size = new Size(336, 38), Icon = IconChar.Headset };
+        rightCard.Controls.Add(_txtPhone);
+
+        y += 66;
+        rightCard.Controls.Add(UiHelper.CreateFieldLabel("EMAIL (TÙY CHỌN)", 20, y));
+        _txtEmail = new ModernTextBox { Location = new Point(20, y + 20), Size = new Size(336, 38), Icon = IconChar.IdCard };
+        rightCard.Controls.Add(_txtEmail);
+
+        rightCard.Controls.Add(new Label
+        {
+            Text = "Tổng thanh toán:",
+            Font = AppTheme.CardTitleFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Location = new Point(20, y + 66),
+            Size = new Size(150, 30)
+        });
+        _lblTotal = new Label
+        {
+            Font = AppTheme.SectionFont,
+            ForeColor = AppTheme.Accent,
+            BackColor = AppTheme.CardSurface,
+            TextAlign = ContentAlignment.MiddleRight,
+            Location = new Point(170, y + 66),
+            Size = new Size(186, 30)
+        };
+        rightCard.Controls.Add(_lblTotal);
+        UpdateSeatSummary();
+
+        _btnCreate = new ModernButton
+        {
+            Text = "Xuất vé tại quầy (Tiền mặt)",
+            Icon = IconChar.TicketAlt,
+            FillColor = AppTheme.Accent,
+            HoverColor = AppTheme.AccentHover,
+            Location = new Point(20, y + 104),
+            Size = new Size(336, 44)
+        };
+        _btnCreate.Click += async (_, _) => await CreateTicketAsync();
+        rightCard.Controls.Add(_btnCreate);
+
+        var leftCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(12)
+        };
+        _chassis = new BusChassisControl
+        {
+            Dock = DockStyle.Fill,
+            MaxSelection = int.MaxValue // Nhân viên bán tại quầy không giới hạn số vé
+        };
+        _chassis.SeatsSelectionChanged += (_, seats) =>
+        {
+            _selectedSeats = seats.ToList();
+            UpdateSeatSummary();
+        };
+        // Bấm ghế thì giữ / nhả ghế trên server trước, thành công mới đổi màu
+        _chassis.SeatToggleRequested = ToggleSeatHoldAsync;
+        leftCard.Controls.Add(_chassis);
+
+        var spacer = new Panel { Dock = DockStyle.Right, Width = 14, BackColor = AppTheme.CanvasBg };
+        Controls.Add(leftCard);
+        Controls.Add(spacer);
+        Controls.Add(rightCard);
+        SignalRService.Instance.SeatsChanged += OnSeatsChanged;
+        FormClosed += (_, _) =>
+        {
+            SignalRService.Instance.SeatsChanged -= OnSeatsChanged;
+            _ = LeaveAndReleaseAsync(_tripId); // Ghế đã xuất vé không bị nhả vì đã là Booked
+        };
+
+        Load += async (_, _) => await LoadTripsAsync();
+    }
+
+    private async Task LoadTripsAsync()
+    {
+        var res = await ApiClient.GetAsync<PagedResult<AdminTripDto>>(
+            $"api/admin/trips?status={Uri.EscapeDataString(TripStatuses.Upcoming)}&page=1&pageSize=100");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, this);
+            return;
+        }
+
+        var items = res.Data.Items
+            .Select(t => new TripSelectItem(t.TripId, $"{t.TripCode} | {t.RouteName} ({t.DepartureTime:HH:mm dd/MM})"))
+            .ToList();
+
+        _suppressTripEvent = true;
+        _cbTrip.DisplayMember = nameof(TripSelectItem.Display);
+        _cbTrip.ValueMember = nameof(TripSelectItem.TripId);
+        _cbTrip.DataSource = items;
+        if (_presetTripId.HasValue)
+        {
+            _cbTrip.SelectedValue = _presetTripId.Value;
+        }
+        _suppressTripEvent = false;
+
+        if (_cbTrip.SelectedItem is TripSelectItem selected)
+            await ChangeTripAsync(selected.TripId);
+    }
+
+    private async Task ChangeTripAsync(int tripId)
+    {
+        if (_tripId != 0 && _tripId != tripId)
+            await LeaveAndReleaseAsync(_tripId);
+
+        _tripId = tripId;
+        _selectedSeats.Clear();
+        UpdateSeatSummary();
+        _cbPickup.DataSource = null;
+        _cbDropoff.DataSource = null;
+
+        await SignalRService.Instance.JoinTripAsync(tripId);
+        await ReloadSeatsAsync();
+
+        // Mở từ "Sơ đồ ghế": giữ luôn ghế đã bấm bên đó
+        if (tripId == _presetTripId && _presetSeatId is int seatId && _selectedSeats.Count == 0)
+        {
+            var hold = await ApiClient.PostAsync<SeatHoldResponseData>($"api/admin/tickets/holds/{tripId}/seats/{seatId}");
+            if (!hold.Success)
+                UiHelper.ShowError(hold.Message, this);
+            await ReloadSeatsAsync();
+        }
+    }
+
+    private async Task ReloadSeatsAsync()
+    {
+        int tripId = _tripId;
+        int version = ++_loadVersion;
+        var res = await ApiClient.GetAsync<AdminTripSeatsResponseData>($"api/admin/trips/{tripId}/seats");
+        if (IsDisposed || version != _loadVersion || !res.Success || res.Data == null)
+            return;
+
+        // Ghế đang chọn lấy theo server (HeldByMe), phải gán trước khi vẽ lại sơ đồ
+        _selectedSeats = res.Data.Seats.Where(s => s.HeldByMe).ToList();
+        _chassis.SetSelectedSeats(_selectedSeats.Select(s => s.SeatId));
+        _chassis.BindSeats(res.Data.Seats);
+        UpdateSeatSummary();
+
+        // Chỉ gán điểm đón/trả lần đầu của chuyến, để làm mới ghế không reset lựa chọn
+        if (_cbPickup.DataSource == null)
+        {
+            _cbPickup.DisplayMember = nameof(RoutePointDto.Name);
+            _cbPickup.ValueMember = nameof(RoutePointDto.Id);
+            _cbPickup.DataSource = res.Data.PickupPoints;
+
+            _cbDropoff.DisplayMember = nameof(RoutePointDto.Name);
+            _cbDropoff.ValueMember = nameof(RoutePointDto.Id);
+            _cbDropoff.DataSource = res.Data.DropoffPoints;
+        }
+    }
+
+    private async Task<bool> ToggleSeatHoldAsync(TripSeatDto seat, bool isSelecting)
+    {
+        string url = $"api/admin/tickets/holds/{_tripId}/seats/{seat.SeatId}";
+
+        if (isSelecting)
+        {
+            var res = await ApiClient.PostAsync<SeatHoldResponseData>(url);
+            if (res.Success) return true;
+
+            UiHelper.ShowError(res.Message, this);
+            await ReloadSeatsAsync(); // người khác vừa giữ mất ghế
+            return false;
+        }
+
+        var release = await ApiClient.DeleteAsync<int>(url);
+        if (!release.Success)
+            UiHelper.ShowError(release.Message, this);
+        return release.Success;
+    }
+
+    private async Task LeaveAndReleaseAsync(int tripId)
+    {
+        if (tripId <= 0) return;
+        try
+        {
+            await ApiClient.DeleteAsync<int>($"api/admin/tickets/holds/{tripId}");
+            await SignalRService.Instance.LeaveTripAsync(tripId);
+        }
+        catch
+        {
+            // Lỗi mạng khi đóng hộp: ghế tự nhả khi hết thời gian giữ
+        }
+    }
+
+    private void UpdateSeatSummary()
+    {
+        _lblSeats.Text = _selectedSeats.Count == 0
+            ? "Chưa chọn ghế"
+            : string.Join(", ", _selectedSeats.Select(s => s.SeatCode));
+        _lblTotal.Text = AppTheme.FormatVnd(_selectedSeats.Sum(s => s.Price));
+    }
+
+    private void OnSeatsChanged(int tripId)
+    {
+        SignalRService.SafeInvoke(this, () =>
+        {
+            if (tripId == _tripId)
+                _ = ReloadSeatsAsync();
+        });
+    }
+
+    private async Task CreateTicketAsync()
+    {
+        if (_cbTrip.SelectedItem is not TripSelectItem trip ||
+            _selectedSeats.Count == 0 ||
+            _cbPickup.SelectedItem is not RoutePointDto pickup ||
+            _cbDropoff.SelectedItem is not RoutePointDto dropoff)
+        {
+            UiHelper.ShowError("Vui lòng chọn đầy đủ chuyến xe, ghế trống và điểm đón/trả.", this);
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_txtName.Text) || string.IsNullOrWhiteSpace(_txtPhone.Text))
+        {
+            UiHelper.ShowError("Vui lòng nhập họ tên và số điện thoại hành khách.", this);
+            return;
+        }
+
+        await UiHelper.RunButtonActionAsync(_btnCreate, "Đang tạo vé...", async () =>
+        {
+            var res = await ApiClient.PostAsync<CreateTicketResponseData>("api/admin/tickets", new CounterBookingRequest
+            {
+                TripId = trip.TripId,
+                SeatIds = _selectedSeats.Select(s => s.SeatId).ToList(),
+                PassengerName = _txtName.Text.Trim(),
+                PassengerPhone = _txtPhone.Text.Trim(),
+                PassengerEmail = string.IsNullOrWhiteSpace(_txtEmail.Text) ? null : _txtEmail.Text.Trim(),
+                PickupPointId = pickup.Id,
+                DropoffPointId = dropoff.Id
+            });
+
+            if (!res.Success || res.Data == null)
+            {
+                UiHelper.ShowError(res.Message, this);
+                await ReloadSeatsAsync();
+                return;
+            }
+
+            var ticketCodes = string.Join(", ", res.Data.Tickets.Select(t => t.TicketCode));
+            UiHelper.ShowInfo($"Xuất vé tại quầy thành công!\r\nMã vé: {ticketCodes}", this);
+            DialogResult = DialogResult.OK;
+            Close();
+        }, this);
+    }
+
+    private sealed record TripSelectItem(int TripId, string Display);
+}
+
+public class frmCounterBooking : formDatVeMoi
+{
+    public frmCounterBooking(int? presetTripId = null, int? presetSeatId = null) : base(presetTripId, presetSeatId) { }
+}
+
+=== FILE: frmMaintenanceDialog.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Models;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Dialogs;
+
+/// <summary>
+/// Form Thêm lịch bảo trì xe (formBaoTri).
+/// </summary>
+public class formBaoTri : Form
+{
+    private readonly ComboBox _cbVehicle;
+    private readonly DateTimePicker _dtpStart;
+    private readonly DateTimePicker _dtpEnd;
+    private readonly ModernTextBox _txtNote;
+    private readonly ModernButton _btnSave;
+
+    public formBaoTri()
+    {
+        Text = "Lên lịch bảo trì xe";
+        Size = new Size(480, 440);
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(20);
+        DoubleBuffered = true;
+        FormRoundingHelper.Apply(this, 14);
+
+        var card = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder
+        };
+
+        card.Controls.Add(new Label
+        {
+            Text = "Thêm lịch bảo trì xe",
+            Font = AppTheme.SectionFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            AutoSize = true,
+            Location = new Point(22, 16)
+        });
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("CHỌN XE BẢO TRÌ", 22, 60));
+        _cbVehicle = UiHelper.CreateStyledComboBox(22, 82, 376);
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("NGÀY BẮT ĐẦU", 22, 134));
+        _dtpStart = new DateTimePicker
+        {
+            Location = new Point(22, 156),
+            Size = new Size(180, 34),
+            Format = DateTimePickerFormat.Custom,
+            CustomFormat = "dd/MM/yyyy",
+            Font = AppTheme.BodyFont,
+            Value = DateTime.Today
+        };
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("NGÀY KẾT THÚC", 218, 134));
+        _dtpEnd = new DateTimePicker
+        {
+            Location = new Point(218, 156),
+            Size = new Size(180, 34),
+            Format = DateTimePickerFormat.Custom,
+            CustomFormat = "dd/MM/yyyy",
+            Font = AppTheme.BodyFont,
+            Value = DateTime.Today.AddDays(2)
+        };
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("GHI CHÚ NỘI DUNG BẢO TRÌ", 22, 206));
+        _txtNote = new ModernTextBox
+        {
+            Location = new Point(22, 228),
+            Size = new Size(376, 42),
+            Icon = IconChar.Wrench,
+            PlaceholderText = "vd: Bảo dưỡng định kỳ phanh, lốp, điều hòa"
+        };
+
+        _btnSave = new ModernButton
+        {
+            Text = "Lưu lịch bảo trì",
+            Icon = IconChar.Check,
+            FillColor = AppTheme.Accent,
+            HoverColor = AppTheme.AccentHover,
+            Location = new Point(22, 294),
+            Size = new Size(376, 44)
+        };
+        _btnSave.Click += async (_, _) => await SaveAsync();
+
+        card.Controls.AddRange(new Control[] { _cbVehicle, _dtpStart, _dtpEnd, _txtNote, _btnSave });
+        Controls.Add(card);
+
+        Load += async (_, _) => await LoadVehiclesAsync();
+    }
+
+    private async Task LoadVehiclesAsync()
+    {
+        var res = await ApiClient.GetAsync<PagedResult<AdminVehicleDto>>("api/admin/vehicles?page=1&pageSize=100");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, this);
+            return;
+        }
+
+        _cbVehicle.DisplayMember = nameof(AdminVehicleDto.LicensePlate);
+        _cbVehicle.ValueMember = nameof(AdminVehicleDto.VehicleId);
+        _cbVehicle.DataSource = res.Data.Items;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_cbVehicle.SelectedValue is not int vehicleId)
+        {
+            UiHelper.ShowError("Vui lòng chọn xe cần bảo trì.", this);
+            return;
+        }
+
+        if (_dtpEnd.Value.Date < _dtpStart.Value.Date)
+        {
+            UiHelper.ShowError("Ngày kết thúc không được nhỏ hơn ngày bắt đầu.", this);
+            return;
+        }
+
+        await UiHelper.RunButtonActionAsync(_btnSave, "Đang lưu...", async () =>
+        {
+            var res = await ApiClient.PostAsync<object>("api/admin/maintenance", new CreateMaintenanceRequest
+            {
+                VehicleId = vehicleId,
+                StartDate = _dtpStart.Value.ToString("yyyy-MM-dd"),
+                EndDate = _dtpEnd.Value.ToString("yyyy-MM-dd"),
+                Note = string.IsNullOrWhiteSpace(_txtNote.Text) ? null : _txtNote.Text.Trim()
+            });
+
+            if (!res.Success)
+            {
+                UiHelper.ShowError(res.Message, this);
+                return;
+            }
+
+            DialogResult = DialogResult.OK;
+            Close();
+        }, this);
+    }
+}
+
+public class frmMaintenanceDialog : formBaoTri
+{
+}
+
+=== FILE: frmRouteEditor.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Dialogs;
+
+/// <summary>
+/// Form Thêm / Sửa tuyến xe kèm danh sách điểm đón, điểm trả động (formThemTuyen / formSuaTuyen).
+/// </summary>
+public class frmRouteEditor : Form
+{
+    private readonly int? _routeId;
+    private readonly ModernTextBox _txtOrigin;
+    private readonly ModernTextBox _txtDestination;
+    private readonly ModernTextBox _txtDistance;
+    private readonly ModernTextBox _txtDuration;
+    private readonly ComboBox _cbStatus;
+    private readonly DoubleBufferedFlowLayoutPanel _flowPickups;
+    private readonly DoubleBufferedFlowLayoutPanel _flowDropoffs;
+    private readonly ModernButton _btnSave;
+
+    public frmRouteEditor(int? routeId = null)
+    {
+        _routeId = routeId;
+        Text = routeId.HasValue ? "Sửa thông tin tuyến xe" : "Thêm tuyến xe mới";
+        Size = new Size(700, 720);
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(20);
+        DoubleBuffered = true;
+        FormRoundingHelper.Apply(this, 14);
+
+        var card = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder
+        };
+
+        card.Controls.Add(new Label
+        {
+            Text = Text,
+            Font = AppTheme.SectionFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            AutoSize = true,
+            Location = new Point(22, 16)
+        });
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("ĐIỂM ĐI", 22, 56));
+        _txtOrigin = new ModernTextBox { Location = new Point(22, 78), Size = new Size(288, 40), PlaceholderText = "vd: TP.HCM" };
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("ĐIỂM ĐẾN", 326, 56));
+        _txtDestination = new ModernTextBox { Location = new Point(326, 78), Size = new Size(288, 40), PlaceholderText = "vd: Đà Lạt" };
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("QUÃNG ĐƯỜNG (KM)", 22, 130));
+        _txtDistance = new ModernTextBox { Location = new Point(22, 152), Size = new Size(185, 40), Text = "300" };
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("THỜI GIAN (PHÚT)", 222, 130));
+        _txtDuration = new ModernTextBox { Location = new Point(222, 152), Size = new Size(185, 40), Text = "420" };
+
+        _cbStatus = UiHelper.CreateStyledComboBox(424, 154, 190);
+        _cbStatus.Items.AddRange(new object[] { RouteStatuses.Active, RouteStatuses.Inactive });
+        _cbStatus.SelectedIndex = 0;
+
+        if (routeId.HasValue)
+        {
+            card.Controls.Add(UiHelper.CreateFieldLabel("TRẠNG THÁI", 424, 130));
+            card.Controls.Add(_cbStatus);
+        }
+
+        // Danh sách điểm đón động
+        card.Controls.Add(UiHelper.CreateFieldLabel("DANH SÁCH ĐIỂM ĐÓN", 22, 206));
+        var btnAddPickup = new ModernButton
+        {
+            Text = "+ Thêm điểm đón",
+            Icon = IconChar.Plus,
+            IconSize = 11,
+            FillColor = AppTheme.PrimarySoft,
+            HoverColor = Color.FromArgb(219, 234, 254),
+            ForeColor = AppTheme.Primary,
+            Font = AppTheme.CaptionBoldFont,
+            Location = new Point(474, 200),
+            Size = new Size(140, 28)
+        };
+        _flowPickups = CreateDynamicPointList(22, 232, 592, 140);
+        btnAddPickup.Click += (_, _) => AddPointRow(_flowPickups, null, string.Empty, string.Empty);
+
+        // Danh sách điểm trả động
+        card.Controls.Add(UiHelper.CreateFieldLabel("DANH SÁCH ĐIỂM TRẢ", 22, 384));
+        var btnAddDropoff = new ModernButton
+        {
+            Text = "+ Thêm điểm trả",
+            Icon = IconChar.Plus,
+            IconSize = 11,
+            FillColor = AppTheme.PrimarySoft,
+            HoverColor = Color.FromArgb(219, 234, 254),
+            ForeColor = AppTheme.Primary,
+            Font = AppTheme.CaptionBoldFont,
+            Location = new Point(474, 378),
+            Size = new Size(140, 28)
+        };
+        _flowDropoffs = CreateDynamicPointList(22, 410, 592, 140);
+        btnAddDropoff.Click += (_, _) => AddPointRow(_flowDropoffs, null, string.Empty, string.Empty);
+
+        _btnSave = new ModernButton
+        {
+            Text = routeId.HasValue ? "Lưu cập nhật tuyến" : "Thêm tuyến xe",
+            Icon = IconChar.Check,
+            FillColor = AppTheme.Accent,
+            HoverColor = AppTheme.AccentHover,
+            Location = new Point(22, 562),
+            Size = new Size(592, 42)
+        };
+        _btnSave.Click += async (_, _) => await SaveAsync();
+
+        card.Controls.AddRange(new Control[]
+        {
+            _txtOrigin, _txtDestination, _txtDistance, _txtDuration,
+            btnAddPickup, _flowPickups,
+            btnAddDropoff, _flowDropoffs,
+            _btnSave
+        });
+        Controls.Add(card);
+
+        if (routeId.HasValue)
+        {
+            Load += async (_, _) => await LoadDetailAsync();
+        }
+        else
+        {
+            AddPointRow(_flowPickups, null, "Bến xe trung tâm", string.Empty);
+            AddPointRow(_flowDropoffs, null, "Bến xe điểm đến", string.Empty);
+        }
+    }
+
+    private static DoubleBufferedFlowLayoutPanel CreateDynamicPointList(int x, int y, int width, int height)
+    {
+        return new DoubleBufferedFlowLayoutPanel
+        {
+            Location = new Point(x, y),
+            Size = new Size(width, height),
+            AutoScroll = true,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            BackColor = AppTheme.SubtleBg,
+            Padding = new Padding(6)
+        };
+    }
+
+    private void AddPointRow(FlowLayoutPanel host, int? pointId, string name, string address)
+    {
+        var row = new Panel
+        {
+            Size = new Size(560, 42),
+            BackColor = AppTheme.SubtleBg,
+            Margin = new Padding(0, 0, 0, 4),
+            Tag = pointId
+        };
+
+        var txtName = new ModernTextBox
+        {
+            Location = new Point(0, 2),
+            Size = new Size(215, 36),
+            PlaceholderText = "Tên điểm đón/trả...",
+            Text = name
+        };
+        var txtAddress = new ModernTextBox
+        {
+            Location = new Point(223, 2),
+            Size = new Size(290, 36),
+            PlaceholderText = "Địa chỉ cụ thể...",
+            Text = address
+        };
+        var btnRemove = new ModernButton
+        {
+            Text = string.Empty,
+            Icon = IconChar.Times,
+            IconSize = 12,
+            FillColor = AppTheme.DangerBg,
+            HoverColor = Color.FromArgb(254, 202, 202),
+            ForeColor = AppTheme.DangerFg,
+            Location = new Point(521, 3),
+            Size = new Size(34, 34)
+        };
+        btnRemove.Click += (_, _) =>
+        {
+            if (host.Controls.Count <= 1)
+            {
+                UiHelper.ShowError("Mỗi tuyến cần giữ lại ít nhất 1 điểm.", this);
+                return;
+            }
+            host.Controls.Remove(row);
+            row.Dispose();
+        };
+
+        row.Controls.AddRange(new Control[] { txtName, txtAddress, btnRemove });
+        host.Controls.Add(row);
+    }
+
+    private static List<RoutePointInputDto> CollectPoints(FlowLayoutPanel host)
+    {
+        var list = new List<RoutePointInputDto>();
+        foreach (Control c in host.Controls)
+        {
+            if (c is not Panel row) continue;
+            var boxes = row.Controls.OfType<ModernTextBox>().ToList();
+            if (boxes.Count < 2) continue;
+            string name = boxes[0].Text.Trim();
+            string addr = boxes[1].Text.Trim();
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                list.Add(new RoutePointInputDto
+                {
+                    Id = row.Tag as int?,
+                    Name = name,
+                    Address = string.IsNullOrWhiteSpace(addr) ? name : addr
+                });
+            }
+        }
+        return list;
+    }
+
+    private async Task LoadDetailAsync()
+    {
+        var res = await ApiClient.GetAsync<RouteDetailDto>($"api/admin/routes/{_routeId!.Value}");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, this);
+            return;
+        }
+
+        var d = res.Data;
+        _txtOrigin.Text = d.Origin;
+        _txtDestination.Text = d.Destination;
+        _txtDistance.Text = d.DistanceKm?.ToString("0.##") ?? string.Empty;
+        _txtDuration.Text = d.DurationMinutes?.ToString() ?? string.Empty;
+        _cbStatus.SelectedItem = d.Status;
+
+        _flowPickups.Controls.Clear();
+        foreach (var p in d.PickupPoints) AddPointRow(_flowPickups, p.Id, p.Name, p.Address);
+        if (_flowPickups.Controls.Count == 0) AddPointRow(_flowPickups, null, string.Empty, string.Empty);
+
+        _flowDropoffs.Controls.Clear();
+        foreach (var p in d.DropoffPoints) AddPointRow(_flowDropoffs, p.Id, p.Name, p.Address);
+        if (_flowDropoffs.Controls.Count == 0) AddPointRow(_flowDropoffs, null, string.Empty, string.Empty);
+    }
+
+    private async Task SaveAsync()
+    {
+        var pickups = CollectPoints(_flowPickups);
+        var dropoffs = CollectPoints(_flowDropoffs);
+
+        if (string.IsNullOrWhiteSpace(_txtOrigin.Text) || string.IsNullOrWhiteSpace(_txtDestination.Text) ||
+            pickups.Count == 0 || dropoffs.Count == 0)
+        {
+            UiHelper.ShowError("Vui lòng nhập Điểm đi, Điểm đến và ít nhất 1 điểm đón, 1 điểm trả.", this);
+            return;
+        }
+
+        decimal? dist = decimal.TryParse(_txtDistance.Text.Trim(), out decimal dVal) ? dVal : null;
+        int? dur = int.TryParse(_txtDuration.Text.Trim(), out int mVal) ? mVal : null;
+
+        await UiHelper.RunButtonActionAsync(_btnSave, "Đang lưu...", async () =>
+        {
+            if (_routeId.HasValue)
+            {
+                var res = await ApiClient.PutAsync<object>($"api/admin/routes/{_routeId.Value}", new UpdateRouteRequest
+                {
+                    Origin = _txtOrigin.Text.Trim(),
+                    Destination = _txtDestination.Text.Trim(),
+                    DistanceKm = dist,
+                    DurationMinutes = dur,
+                    Status = _cbStatus.SelectedItem?.ToString() ?? RouteStatuses.Active,
+                    PickupPoints = pickups,
+                    DropoffPoints = dropoffs
+                });
+                if (!res.Success) { UiHelper.ShowError(res.Message, this); return; }
+            }
+            else
+            {
+                var res = await ApiClient.PostAsync<CreateRouteResponseData>("api/admin/routes", new CreateRouteRequest
+                {
+                    Origin = _txtOrigin.Text.Trim(),
+                    Destination = _txtDestination.Text.Trim(),
+                    DistanceKm = dist,
+                    DurationMinutes = dur,
+                    PickupPoints = pickups,
+                    DropoffPoints = dropoffs
+                });
+                if (!res.Success) { UiHelper.ShowError(res.Message, this); return; }
+            }
+
+            DialogResult = DialogResult.OK;
+            Close();
+        }, this);
+    }
+}
+
+public class formThemTuyen : frmRouteEditor
+{
+    public formThemTuyen() : base(null) { }
+}
+
+public class formSuaTuyen : frmRouteEditor
+{
+    public formSuaTuyen(int routeId) : base(routeId) { }
+}
+
+
+=== FILE: frmTripEditor.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Dialogs;
+
+/// <summary>
+/// Form gốc Thêm / Sửa chuyến xe (dùng cho formThemChuyen & formSuaChuyen).
+/// </summary>
+public class frmTripEditor : Form
+{
+    private readonly int? _tripId;
+    private readonly ComboBox _cbRoute;
+    private readonly ComboBox _cbVehicle;
+    private readonly ComboBox _cbDriver;
+    private readonly ComboBox _cbAssistant;
+    private readonly DateTimePicker _dtpDeparture;
+    private readonly ModernTextBox _txtPrice;
+    private readonly ModernTextBox _txtSurcharge;
+    private readonly ComboBox _cbStatus;
+    private readonly ModernButton _btnSave;
+
+    public frmTripEditor(int? tripId = null)
+    {
+        _tripId = tripId;
+        Text = tripId.HasValue ? "Sửa thông tin chuyến xe" : "Thêm chuyến xe mới";
+        Size = new Size(540, tripId.HasValue ? 590 : 540);
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(20);
+        DoubleBuffered = true;
+        FormRoundingHelper.Apply(this, 14);
+
+        var card = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder
+        };
+
+        card.Controls.Add(new Label
+        {
+            Text = Text,
+            Font = AppTheme.SectionFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            AutoSize = true,
+            Location = new Point(22, 16)
+        });
+
+        int y = 58;
+        card.Controls.Add(UiHelper.CreateFieldLabel("TUYẾN XE", 22, y));
+        _cbRoute = UiHelper.CreateStyledComboBox(22, y + 20, 434);
+        card.Controls.Add(_cbRoute);
+
+        y += 64;
+        card.Controls.Add(UiHelper.CreateFieldLabel("PHƯƠNG TIỆN (XE)", 22, y));
+        _cbVehicle = UiHelper.CreateStyledComboBox(22, y + 20, 210);
+        card.Controls.Add(_cbVehicle);
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("GIỜ KHỞI HÀNH", 246, y));
+        _dtpDeparture = new DateTimePicker
+        {
+            Location = new Point(246, y + 20),
+            Size = new Size(210, 34),
+            Format = DateTimePickerFormat.Custom,
+            CustomFormat = "dd/MM/yyyy HH:mm",
+            Font = AppTheme.BodyFont,
+            Value = DateTime.Today.AddDays(1).AddHours(8)
+        };
+        card.Controls.Add(_dtpDeparture);
+
+        y += 64;
+        card.Controls.Add(UiHelper.CreateFieldLabel("TÀI XẾ", 22, y));
+        _cbDriver = UiHelper.CreateStyledComboBox(22, y + 20, 210);
+        card.Controls.Add(_cbDriver);
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("PHỤ XE (TÙY CHỌN)", 246, y));
+        _cbAssistant = UiHelper.CreateStyledComboBox(246, y + 20, 210);
+        card.Controls.Add(_cbAssistant);
+
+        y += 64;
+        card.Controls.Add(UiHelper.CreateFieldLabel("GIÁ VÉ CƠ BẢN (VNĐ)", 22, y));
+        _txtPrice = new ModernTextBox { Location = new Point(22, y + 20), Size = new Size(210, 40), Text = "280000" };
+        card.Controls.Add(_txtPrice);
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("PHỤ THU (VNĐ)", 246, y));
+        _txtSurcharge = new ModernTextBox { Location = new Point(246, y + 20), Size = new Size(210, 40), Text = "0" };
+        card.Controls.Add(_txtSurcharge);
+
+        y += 68;
+        _cbStatus = UiHelper.CreateStyledComboBox(22, y + 20, 434);
+        _cbStatus.Items.AddRange(new object[]
+        {
+            TripStatuses.Upcoming,
+            TripStatuses.Running,
+            TripStatuses.Completed,
+            TripStatuses.Cancelled
+        });
+        _cbStatus.SelectedIndex = 0;
+
+        if (tripId.HasValue)
+        {
+            card.Controls.Add(UiHelper.CreateFieldLabel("TRẠNG THÁI CHUYẾN", 22, y));
+            card.Controls.Add(_cbStatus);
+            y += 68;
+        }
+
+        _btnSave = new ModernButton
+        {
+            Text = tripId.HasValue ? "Lưu cập nhật" : "Thêm chuyến xe",
+            Icon = IconChar.Check,
+            FillColor = AppTheme.Accent,
+            HoverColor = AppTheme.AccentHover,
+            Location = new Point(22, y + 8),
+            Size = new Size(434, 44)
+        };
+        _btnSave.Click += async (_, _) => await SaveAsync();
+        card.Controls.Add(_btnSave);
+
+        Controls.Add(card);
+        Load += async (_, _) => await LoadOptionsAndDetailAsync();
+    }
+
+    private async Task LoadOptionsAndDetailAsync()
+    {
+        var optRes = await ApiClient.GetAsync<TripFormOptionsDto>("api/admin/trips/form-options");
+        if (!optRes.Success || optRes.Data == null)
+        {
+            UiHelper.ShowError(optRes.Message, this);
+            return;
+        }
+
+        _cbRoute.DisplayMember = nameof(OptionItemDto.Name);
+        _cbRoute.ValueMember = nameof(OptionItemDto.Id);
+        _cbRoute.DataSource = optRes.Data.Routes;
+
+        _cbVehicle.DisplayMember = nameof(VehicleOptionDto.LicensePlate);
+        _cbVehicle.ValueMember = nameof(VehicleOptionDto.Id);
+        _cbVehicle.DataSource = optRes.Data.Vehicles;
+
+        _cbDriver.DisplayMember = nameof(StaffOptionDto.FullName);
+        _cbDriver.ValueMember = nameof(StaffOptionDto.Id);
+        _cbDriver.DataSource = optRes.Data.Drivers;
+
+        var assistants = new List<StaffOptionDto> { new() { Id = 0, FullName = "-- Không chọn --" } };
+        assistants.AddRange(optRes.Data.Assistants);
+        _cbAssistant.DisplayMember = nameof(StaffOptionDto.FullName);
+        _cbAssistant.ValueMember = nameof(StaffOptionDto.Id);
+        _cbAssistant.DataSource = assistants;
+
+        if (_tripId.HasValue)
+        {
+            var detailRes = await ApiClient.GetAsync<AdminTripDetailDto>($"api/admin/trips/{_tripId.Value}");
+            if (!detailRes.Success || detailRes.Data == null)
+            {
+                UiHelper.ShowError(detailRes.Message, this);
+                return;
+            }
+
+            var d = detailRes.Data;
+            _cbRoute.SelectedValue = d.RouteId;
+            _cbVehicle.SelectedValue = d.VehicleId;
+            _cbDriver.SelectedValue = d.DriverId;
+            _cbAssistant.SelectedValue = d.AssistantId ?? 0;
+            _dtpDeparture.Value = d.DepartureTime;
+            _txtPrice.Text = ((long)d.Price).ToString();
+            _txtSurcharge.Text = ((long)d.Surcharge).ToString();
+            _cbStatus.SelectedItem = d.Status;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_cbRoute.SelectedValue is not int routeId ||
+            _cbVehicle.SelectedValue is not int vehicleId ||
+            _cbDriver.SelectedValue is not int driverId)
+        {
+            UiHelper.ShowError("Vui lòng chọn đầy đủ Tuyến, Xe và Tài xế.", this);
+            return;
+        }
+
+        if (!decimal.TryParse(_txtPrice.Text.Trim(), out decimal price) || price <= 0 ||
+            !decimal.TryParse(_txtSurcharge.Text.Trim(), out decimal surcharge) || surcharge < 0)
+        {
+            UiHelper.ShowError("Giá vé hoặc phụ thu không hợp lệ.", this);
+            return;
+        }
+
+        int? assistantId = (_cbAssistant.SelectedValue is int a && a > 0) ? a : null;
+
+        await UiHelper.RunButtonActionAsync(_btnSave, "Đang lưu...", async () =>
+        {
+            if (_tripId.HasValue)
+            {
+                var res = await ApiClient.PutAsync<object>($"api/admin/trips/{_tripId.Value}", new UpdateTripRequest
+                {
+                    RouteId = routeId,
+                    VehicleId = vehicleId,
+                    DriverId = driverId,
+                    AssistantId = assistantId,
+                    DepartureTime = _dtpDeparture.Value,
+                    Price = price,
+                    Surcharge = surcharge,
+                    Status = _cbStatus.SelectedItem?.ToString() ?? TripStatuses.Upcoming
+                });
+                if (!res.Success) { UiHelper.ShowError(res.Message, this); return; }
+            }
+            else
+            {
+                var res = await ApiClient.PostAsync<CreateTripResponseData>("api/admin/trips", new CreateTripRequest
+                {
+                    RouteId = routeId,
+                    VehicleId = vehicleId,
+                    DriverId = driverId,
+                    AssistantId = assistantId,
+                    DepartureTime = _dtpDeparture.Value,
+                    Price = price,
+                    Surcharge = surcharge
+                });
+                if (!res.Success) { UiHelper.ShowError(res.Message, this); return; }
+            }
+
+            DialogResult = DialogResult.OK;
+            Close();
+        }, this);
+    }
+}
+
+public class formThemChuyen : frmTripEditor
+{
+    public formThemChuyen() : base(null) { }
+}
+
+public class formSuaChuyen : frmTripEditor
+{
+    public formSuaChuyen(int tripId) : base(tripId) { }
+}
+
+
+=== FILE: frmVehicleEditor.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Dialogs;
+
+/// <summary>
+/// Form gốc Thêm / Sửa xe (dùng cho formThemXe & formSuaXe).
+/// </summary>
+public class frmVehicleEditor : Form
+{
+    private readonly int? _vehicleId;
+    private readonly ModernTextBox _txtPlate;
+    private readonly ComboBox _cbType;
+    private readonly ComboBox _cbStatus;
+    private readonly ModernButton _btnSave;
+
+    public frmVehicleEditor(int? vehicleId = null)
+    {
+        _vehicleId = vehicleId;
+        Text = vehicleId.HasValue ? "Cập nhật thông tin xe" : "Thêm xe mới";
+        Size = new Size(460, vehicleId.HasValue ? 410 : 350);
+        StartPosition = FormStartPosition.CenterParent;
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = false;
+        MinimizeBox = false;
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(20);
+        DoubleBuffered = true;
+        FormRoundingHelper.Apply(this, 14);
+
+        var card = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder
+        };
+
+        card.Controls.Add(new Label
+        {
+            Text = Text,
+            Font = AppTheme.SectionFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            AutoSize = true,
+            Location = new Point(22, 16)
+        });
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("BIỂN SỐ XE", 22, 60));
+        _txtPlate = new ModernTextBox
+        {
+            Location = new Point(22, 82),
+            Size = new Size(356, 40),
+            Icon = IconChar.Bus,
+            PlaceholderText = "vd: 51B-345.67"
+        };
+        card.Controls.Add(_txtPlate);
+
+        card.Controls.Add(UiHelper.CreateFieldLabel("LOẠI XE", 22, 136));
+        _cbType = UiHelper.CreateStyledComboBox(22, 158, 356);
+        card.Controls.Add(_cbType);
+
+        int nextY = 212;
+        _cbStatus = UiHelper.CreateStyledComboBox(22, nextY + 22, 356);
+        _cbStatus.Items.AddRange(new object[]
+        {
+            VehicleStatuses.Active,
+            VehicleStatuses.Maintenance,
+            VehicleStatuses.Inactive
+        });
+        _cbStatus.SelectedIndex = 0;
+
+        if (vehicleId.HasValue)
+        {
+            card.Controls.Add(UiHelper.CreateFieldLabel("TRẠNG THÁI XE", 22, nextY));
+            card.Controls.Add(_cbStatus);
+            nextY += 68;
+        }
+
+        _btnSave = new ModernButton
+        {
+            Text = vehicleId.HasValue ? "Lưu thay đổi" : "Thêm xe",
+            Icon = IconChar.Check,
+            FillColor = AppTheme.Accent,
+            HoverColor = AppTheme.AccentHover,
+            Location = new Point(22, nextY + 6),
+            Size = new Size(356, 42)
+        };
+        _btnSave.Click += async (_, _) => await SaveAsync();
+        card.Controls.Add(_btnSave);
+
+        Controls.Add(card);
+        Load += async (_, _) => await LoadDataAsync();
+    }
+
+    private async Task LoadDataAsync()
+    {
+        var typeRes = await ApiClient.GetAsync<List<VehicleTypeDto>>("api/admin/vehicle-types");
+        if (!typeRes.Success || typeRes.Data == null)
+        {
+            UiHelper.ShowError(typeRes.Message, this);
+            return;
+        }
+
+        _cbType.DisplayMember = nameof(VehicleTypeDto.Name);
+        _cbType.ValueMember = nameof(VehicleTypeDto.Id);
+        _cbType.DataSource = typeRes.Data;
+
+        if (_vehicleId.HasValue)
+        {
+            var detailRes = await ApiClient.GetAsync<AdminVehicleDto>($"api/admin/vehicles/{_vehicleId.Value}");
+            if (!detailRes.Success || detailRes.Data == null)
+            {
+                UiHelper.ShowError(detailRes.Message, this);
+                return;
+            }
+
+            _txtPlate.Text = detailRes.Data.LicensePlate;
+            _cbType.SelectedValue = detailRes.Data.VehicleTypeId;
+            _cbStatus.SelectedItem = detailRes.Data.Status;
+        }
+    }
+
+    private async Task SaveAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_txtPlate.Text) || _cbType.SelectedValue is not int typeId)
+        {
+            UiHelper.ShowError("Vui lòng nhập biển số và chọn loại xe.", this);
+            return;
+        }
+
+        await UiHelper.RunButtonActionAsync(_btnSave, "Đang lưu...", async () =>
+        {
+            if (_vehicleId.HasValue)
+            {
+                var res = await ApiClient.PutAsync<object>($"api/admin/vehicles/{_vehicleId.Value}", new UpdateVehicleRequest
+                {
+                    LicensePlate = _txtPlate.Text.Trim(),
+                    VehicleTypeId = typeId,
+                    Status = _cbStatus.SelectedItem?.ToString()
+                });
+                if (!res.Success) { UiHelper.ShowError(res.Message, this); return; }
+            }
+            else
+            {
+                var res = await ApiClient.PostAsync<object>("api/admin/vehicles", new CreateVehicleRequest
+                {
+                    LicensePlate = _txtPlate.Text.Trim(),
+                    VehicleTypeId = typeId
+                });
+                if (!res.Success) { UiHelper.ShowError(res.Message, this); return; }
+            }
+
+            DialogResult = DialogResult.OK;
+            Close();
+        }, this);
+    }
+}
+
+public class formThemXe : frmVehicleEditor
+{
+    public formThemXe() : base(null) { }
+}
+
+public class formSuaXe : frmVehicleEditor
+{
+    public formSuaXe(int vehicleId) : base(vehicleId) { }
+}
+
+
+=== FILE: AdminCustomersView.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Models;
+using FontAwesome.Sharp;
+using System.Windows.Forms.Design;
+
+namespace BusBooking.Client.Forms.Admin.Views;
+
+/// <summary>
+/// Tra cứu khách hàng và lịch sử vé của khách (formTraCuuKhachHang).
+/// </summary>
+public class formTraCuuKhachHang : Form
+{
+    private readonly ModernTextBox _txtName;
+    private readonly ModernTextBox _txtEmail;
+    private readonly ModernTextBox _txtPhone;
+    private readonly ModernButton _btnSearch;
+    private readonly DataGridView _dgvCustomers;
+    private readonly DataGridView _dgvCustomerTickets;
+    private readonly Label _lblDetailHeader;
+
+    public formTraCuuKhachHang()
+    {
+        Text = "Tra cứu khách hàng";
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(22, 18, 22, 18);
+        DoubleBuffered = true;
+
+        var split = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = AppTheme.CanvasBg
+        };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45f));
+
+        var leftCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 10, 0),
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(16)
+        };
+
+        var searchBar = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 56,
+            Width = 540,
+            BackColor = AppTheme.CardSurface
+        };
+
+        _txtName = new ModernTextBox { Location = new Point(0, 8), Size = new Size(130, 38), Icon = IconChar.User, PlaceholderText = "Họ tên" };
+        _txtEmail = new ModernTextBox { Location = new Point(138, 8), Size = new Size(140, 38), Icon = IconChar.IdCard, PlaceholderText = "Email" };
+        _txtPhone = new ModernTextBox { Location = new Point(286, 8), Size = new Size(116, 38), Icon = IconChar.Headset, PlaceholderText = "SĐT" };
+        _btnSearch = new ModernButton
+        {
+            Text = "Tìm",
+            Icon = IconChar.Search,
+            IconSize = 13,
+            FillColor = AppTheme.Primary,
+            HoverColor = AppTheme.PrimaryHover,
+            Location = new Point(410, 8),
+            Size = new Size(100, 38)
+        };
+        _btnSearch.Click += async (_, _) => await LoadAsync();
+        searchBar.Controls.AddRange(new Control[] { _txtName, _txtEmail, _txtPhone, _btnSearch });
+
+        _dgvCustomers = new DataGridView { Dock = DockStyle.Fill };
+        ModernGridHelper.ApplyModernStyle(_dgvCustomers);
+        _dgvCustomers.SelectionChanged += async (_, _) =>
+        {
+            if (_dgvCustomers.CurrentRow?.DataBoundItem is AdminCustomerDto c)
+                await LoadCustomerDetailAsync(c.CustomerId);
+        };
+
+        leftCard.Controls.Add(_dgvCustomers);
+        leftCard.Controls.Add(searchBar);
+
+        var rightCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(10, 0, 0, 0),
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(16)
+        };
+
+        _lblDetailHeader = new Label
+        {
+            Text = "Chọn khách hàng để xem lịch sử vé",
+            Font = AppTheme.CardTitleFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            Dock = DockStyle.Top,
+            Height = 46
+        };
+
+        _dgvCustomerTickets = new DataGridView { Dock = DockStyle.Fill };
+        ModernGridHelper.ApplyModernStyle(_dgvCustomerTickets, "Status");
+
+        rightCard.Controls.Add(_dgvCustomerTickets);
+        rightCard.Controls.Add(_lblDetailHeader);
+
+        split.Controls.Add(leftCard, 0, 0);
+        split.Controls.Add(rightCard, 1, 0);
+        Controls.Add(split);
+    }
+
+    public async Task LoadAsync()
+    {
+        var queryParams = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(_txtName.Text))
+            queryParams.Add($"fullName={Uri.EscapeDataString(_txtName.Text.Trim())}");
+
+        if (!string.IsNullOrWhiteSpace(_txtEmail.Text))
+            queryParams.Add($"email={Uri.EscapeDataString(_txtEmail.Text.Trim())}");
+
+        if (!string.IsNullOrWhiteSpace(_txtPhone.Text))
+            queryParams.Add($"phone={Uri.EscapeDataString(_txtPhone.Text.Trim())}");
+
+        string url = "api/admin/customers";
+        if (queryParams.Count > 0) url += "?" + string.Join("&", queryParams);
+
+        var res = await ApiClient.GetAsync<PagedResult<AdminCustomerDto>>(url);
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        _dgvCustomers.DataSource = res.Data.Items;
+        if (_dgvCustomers.Columns["CustomerId"] != null) _dgvCustomers.Columns["CustomerId"].Visible = false;
+        if (_dgvCustomers.Columns["FullName"] != null) _dgvCustomers.Columns["FullName"].HeaderText = "Họ tên";
+        if (_dgvCustomers.Columns["Email"] != null) _dgvCustomers.Columns["Email"].HeaderText = "Email";
+        if (_dgvCustomers.Columns["Phone"] != null) _dgvCustomers.Columns["Phone"].HeaderText = "Số điện thoại";
+        if (_dgvCustomers.Columns["TicketCount"] != null) _dgvCustomers.Columns["TicketCount"].HeaderText = "Số vé";
+
+        if (res.Data.Items.Count > 0)
+        {
+            await LoadCustomerDetailAsync(res.Data.Items[0].CustomerId);
+        }
+        else
+        {
+            _lblDetailHeader.Text = "Không tìm thấy khách hàng.";
+            _dgvCustomerTickets.DataSource = new List<CustomerTicketSummaryDto>();
+        }
+    }
+
+    private async Task LoadCustomerDetailAsync(int customerId)
+    {
+        var res = await ApiClient.GetAsync<AdminCustomerDetailDto>($"api/admin/customers/{customerId}");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        var d = res.Data;
+        _lblDetailHeader.Text = $"Vé của: {d.FullName}  •  {d.Phone ?? d.Email}";
+        _dgvCustomerTickets.DataSource = d.Tickets;
+        if (_dgvCustomerTickets.Columns["TicketId"] != null) _dgvCustomerTickets.Columns["TicketId"].Visible = false;
+        if (_dgvCustomerTickets.Columns["TicketCode"] != null) _dgvCustomerTickets.Columns["TicketCode"].HeaderText = "Mã vé";
+        if (_dgvCustomerTickets.Columns["RouteName"] != null) _dgvCustomerTickets.Columns["RouteName"].HeaderText = "Tuyến xe";
+        if (_dgvCustomerTickets.Columns["DepartureTime"] != null)
+        {
+            _dgvCustomerTickets.Columns["DepartureTime"].HeaderText = "Khởi hành";
+            _dgvCustomerTickets.Columns["DepartureTime"].DefaultCellStyle.Format = "HH:mm dd/MM/yyyy";
+        }
+        if (_dgvCustomerTickets.Columns["Status"] != null) _dgvCustomerTickets.Columns["Status"].HeaderText = "Trạng thái";
+    }
+}
+
+=== FILE: AdminDashboardView.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Views;
+
+/// <summary>
+/// Màn hình Tổng quan (formTongQuan): 3 thẻ KPI hôm nay và bảng chuyến sắp khởi hành.
+/// </summary>
+public class formTongQuan : Form
+{
+    private readonly KpiCard _kpiTickets;
+    private readonly KpiCard _kpiTrips;
+    private readonly KpiCard _kpiRevenue;
+
+    private readonly DataGridView _dgvUpcoming;
+
+    public formTongQuan()
+    {
+        Text = "Tổng quan hệ thống";
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(22, 18, 22, 18);
+        DoubleBuffered = true;
+
+        // 1. 3 thẻ thống kê KPI theo đặc tả (Số vé hôm nay, Số chuyến hôm nay, Doanh thu hôm nay)
+        var kpiRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 122,
+            ColumnCount = 3,
+            RowCount = 1,
+            BackColor = AppTheme.CanvasBg,
+            Margin = new Padding(0, 0, 0, 14)
+        };
+        for (int i = 0; i < 3; i++) kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+
+        _kpiTickets = new KpiCard("SỐ VÉ BÁN HÔM NAY", "0", "Vé đã thanh toán & xác nhận", IconChar.TicketAlt, AppTheme.Primary)
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 10, 8)
+        };
+        _kpiTrips = new KpiCard("SỐ CHUYẾN HÔM NAY", "0", "Chuyến khai thác trong ngày", IconChar.Bus, AppTheme.PrimaryDark)
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(6, 0, 6, 8)
+        };
+        _kpiRevenue = new KpiCard("DOANH THU HÔM NAY", "0 đ", "Tổng thu", IconChar.ChartBar, AppTheme.Accent)
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(10, 0, 0, 8)
+        };
+
+        kpiRow.Controls.Add(_kpiTickets, 0, 0);
+        kpiRow.Controls.Add(_kpiTrips, 1, 0);
+        kpiRow.Controls.Add(_kpiRevenue, 2, 0);
+
+        // 2. Bảng chuyến sắp khởi hành
+        var tripsCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 6, 0, 0),
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(18)
+        };
+
+        var tripsHeader = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 46,
+            Width = 600,
+            BackColor = AppTheme.CardSurface
+        };
+        tripsHeader.Controls.Add(new Label
+        {
+            Text = "Danh sách chuyến xe sắp khởi hành",
+            Font = AppTheme.CardTitleFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            AutoSize = true,
+            Location = new Point(0, 0)
+        });
+
+        _dgvUpcoming = new DataGridView { Dock = DockStyle.Fill };
+        ModernGridHelper.ApplyModernStyle(_dgvUpcoming);
+
+        tripsCard.Controls.Add(_dgvUpcoming);
+        tripsCard.Controls.Add(tripsHeader);
+
+        Controls.Add(tripsCard);
+        Controls.Add(kpiRow);
+    }
+
+    public async Task LoadAsync()
+    {
+        var res = await ApiClient.GetAsync<DashboardStatsDto>("api/admin/dashboard/stats");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        var stats = res.Data;
+        _kpiRevenue.UpdateMetric(AppTheme.FormatVnd(stats.RevenueToday));
+        _kpiTickets.UpdateMetric(stats.TicketsToday.ToString("N0"));
+        _kpiTrips.UpdateMetric(stats.TripsToday.ToString("N0"));
+
+        _dgvUpcoming.DataSource = stats.UpcomingTrips;
+        if (_dgvUpcoming.Columns["TripId"] != null) _dgvUpcoming.Columns["TripId"].Visible = false;
+        if (_dgvUpcoming.Columns["TripCode"] != null) _dgvUpcoming.Columns["TripCode"].HeaderText = "Mã chuyến";
+        if (_dgvUpcoming.Columns["RouteName"] != null) _dgvUpcoming.Columns["RouteName"].HeaderText = "Tuyến xe";
+        if (_dgvUpcoming.Columns["DepartureTime"] != null)
+        {
+            _dgvUpcoming.Columns["DepartureTime"].HeaderText = "Khởi hành";
+            _dgvUpcoming.Columns["DepartureTime"].DefaultCellStyle.Format = "HH:mm dd/MM";
+        }
+        if (_dgvUpcoming.Columns["BookedSeats"] != null) _dgvUpcoming.Columns["BookedSeats"].HeaderText = "Đã đặt";
+        if (_dgvUpcoming.Columns["TotalSeats"] != null) _dgvUpcoming.Columns["TotalSeats"].HeaderText = "Tổng ghế";
+    }
+}
+
+=== FILE: AdminRevenueView.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Views;
+
+/// <summary>
+/// Báo cáo doanh thu (formDoanhThu) - Chỉ dành cho Admin.
+/// </summary>
+public class formDoanhThu : Form
+{
+    private readonly DateTimePicker _dtpFrom;
+    private readonly DateTimePicker _dtpTo;
+    private readonly ModernButton _btnFilter;
+
+    private readonly KpiCard _kpiTotal;
+    private readonly KpiCard _kpiTicketsSold;
+
+    private readonly DataGridView _dgvDetails;
+
+    public formDoanhThu()
+    {
+        Text = "Báo cáo doanh thu";
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(22, 18, 22, 18);
+        DoubleBuffered = true;
+
+        var filterCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 70,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(18, 14, 18, 14)
+        };
+
+        var lblFrom = UiHelper.CreateFieldLabel("TỪ NGÀY", 18, 25);
+        _dtpFrom = new DateTimePicker
+        {
+            Location = new Point(112, 20),
+            Size = new Size(155, 32),
+            Format = DateTimePickerFormat.Custom,
+            CustomFormat = "dd/MM/yyyy",
+            Font = AppTheme.BodyFont,
+            Value = DateTime.Today.AddDays(-14)
+        };
+
+        var lblTo = UiHelper.CreateFieldLabel("ĐẾN NGÀY", 290, 25);
+        _dtpTo = new DateTimePicker
+        {
+            Location = new Point(392, 20),
+            Size = new Size(155, 32),
+            Format = DateTimePickerFormat.Custom,
+            CustomFormat = "dd/MM/yyyy",
+            Font = AppTheme.BodyFont,
+            Value = DateTime.Today
+        };
+
+        _btnFilter = new ModernButton
+        {
+            Text = "Xem thống kê",
+            Icon = IconChar.ChartBar,
+            IconSize = 14,
+            FillColor = AppTheme.Primary,
+            HoverColor = AppTheme.PrimaryHover,
+            Size = new Size(180, 38)
+        };
+        _btnFilter.Click += async (_, _) => await UiHelper.RunButtonActionAsync(_btnFilter, "Đang tải...", LoadAsync, FindForm());
+
+        filterCard.Resize += (_, _) =>
+        {
+            _btnFilter.Location = new Point(
+                Math.Max(_dtpTo.Right + 16, filterCard.ClientSize.Width - _btnFilter.Width - 18),
+                (filterCard.ClientSize.Height - _btnFilter.Height) / 2);
+        };
+        filterCard.Controls.AddRange(new Control[] { lblFrom, _dtpFrom, lblTo, _dtpTo, _btnFilter });
+
+        var kpiRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 124,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = AppTheme.CanvasBg,
+            Padding = new Padding(0, 10, 0, 10)
+        };
+        kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+        kpiRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+
+        _kpiTotal = new KpiCard("TỔNG DOANH THU", "0 đ", "Vé đã thanh toán", IconChar.ChartPie, AppTheme.PrimaryDark)
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 10, 0)
+        };
+        _kpiTicketsSold = new KpiCard("SỐ LƯỢNG VÉ ĐÃ BÁN", "0", "Tổng số vé đã bán", IconChar.TicketAlt, AppTheme.Primary)
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(10, 0, 0, 0)
+        };
+        kpiRow.Controls.Add(_kpiTotal, 0, 0);
+        kpiRow.Controls.Add(_kpiTicketsSold, 1, 0);
+
+        var tableCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(16)
+        };
+        _dgvDetails = new DataGridView { Dock = DockStyle.Fill };
+        ModernGridHelper.ApplyModernStyle(_dgvDetails);
+        tableCard.Controls.Add(_dgvDetails);
+
+        Controls.Add(tableCard);
+        Controls.Add(kpiRow);
+        Controls.Add(filterCard);
+    }
+
+    public async Task LoadAsync()
+    {
+        if (_dtpFrom.Value.Date > _dtpTo.Value.Date)
+        {
+            UiHelper.ShowError("Chọn ngày không hợp lệ.", FindForm());
+            return;
+        }
+
+        var res = await ApiClient.GetAsync<RevenueReportDto>($"api/admin/revenue?fromDate={_dtpFrom.Value:yyyy-MM-dd}&toDate={_dtpTo.Value:yyyy-MM-dd}");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        var r = res.Data;
+        _kpiTotal.UpdateMetric(AppTheme.FormatVnd(r.TotalRevenue));
+        _kpiTicketsSold.UpdateMetric($"{r.TicketsSold:N0}");
+
+        _dgvDetails.DataSource = r.Details;
+        if (_dgvDetails.Columns["Date"] != null) _dgvDetails.Columns["Date"].HeaderText = "Ngày";
+        if (_dgvDetails.Columns["TicketsSold"] != null)
+        {
+            _dgvDetails.Columns["TicketsSold"].HeaderText = "Số lượng vé đã bán";
+            _dgvDetails.Columns["TicketsSold"].DefaultCellStyle.Format = "N0";
+        }
+        if (_dgvDetails.Columns["Total"] != null)
+        {
+            _dgvDetails.Columns["Total"].HeaderText = "Tổng cộng (VNĐ)";
+            _dgvDetails.Columns["Total"].DefaultCellStyle.Format = "N0";
+        }
+    }
+}
+
+=== FILE: AdminRoutesView.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Forms.Admin.Dialogs;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Views;
+
+/// <summary>
+/// Quản lý tuyến xe (formQuanLyTuyenXe).
+/// </summary>
+public class formQuanLyTuyenXe : Form
+{
+    private readonly ModernTextBox _txtCode;
+    private readonly ComboBox _cbStatus;
+    private readonly ModernButton _btnSearch;
+    private readonly ModernButton _btnAdd;
+    private readonly ModernButton _btnEdit;
+    private readonly DataGridView _dgv;
+
+    public formQuanLyTuyenXe()
+    {
+        Text = "Quản lý tuyến xe";
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(22, 18, 22, 18);
+        DoubleBuffered = true;
+
+        var card = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(18)
+        };
+
+        var toolbar = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 58,
+            Width = 1020,
+            BackColor = AppTheme.CardSurface
+        };
+
+        _txtCode = new ModernTextBox
+        {
+            Location = new Point(0, 8),
+            Size = new Size(195, 40),
+            Icon = IconChar.Search,
+            PlaceholderText = "Mã tuyến"
+        };
+
+        _cbStatus = UiHelper.CreateStyledComboBox(205, 11, 175);
+        _cbStatus.Items.AddRange(new object[] { "Tất cả trạng thái", RouteStatuses.Active, RouteStatuses.Inactive });
+        _cbStatus.SelectedIndex = 0;
+
+        _btnSearch = new ModernButton
+        {
+            Text = "Lọc",
+            Icon = IconChar.Search,
+            IconSize = 13,
+            FillColor = AppTheme.PrimarySoft,
+            HoverColor = Color.FromArgb(219, 234, 254),
+            ForeColor = AppTheme.Primary,
+            Location = new Point(390, 9),
+            Size = new Size(100, 38)
+        };
+        _btnSearch.Click += async (_, _) => await LoadAsync();
+
+        _btnAdd = new ModernButton
+        {
+            Text = "Thêm tuyến",
+            Icon = IconChar.Plus,
+            IconSize = 13,
+            FillColor = AppTheme.Accent,
+            HoverColor = AppTheme.AccentHover,
+            Size = new Size(170, 38),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(toolbar.Width - 180, 9)
+        };
+        _btnAdd.Click += async (_, _) =>
+        {
+            using (var dlg = new formThemTuyen())
+                if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
+                    await LoadAsync();
+        };
+
+        _btnEdit = new ModernButton
+        {
+            Text = "Sửa tuyến",
+            Icon = IconChar.PenToSquare,
+            IconSize = 13,
+            FillColor = AppTheme.Primary,
+            HoverColor = AppTheme.PrimaryHover,
+            Size = new Size(170, 38),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(toolbar.Width - 370, 9)
+        };
+        _btnEdit.Click += async (_, _) => await EditSelectedAsync();
+
+        toolbar.Controls.AddRange(new Control[] { _txtCode, _cbStatus, _btnSearch, _btnEdit, _btnAdd });
+
+        _dgv = new DataGridView { Dock = DockStyle.Fill };
+        ModernGridHelper.ApplyModernStyle(_dgv, "Status");
+        _dgv.DoubleClick += async (_, _) => await EditSelectedAsync();
+
+        card.Controls.Add(_dgv);
+        card.Controls.Add(toolbar);
+        Controls.Add(card);
+    }
+
+    public async Task LoadAsync()
+    {
+        var queryParams = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(_txtCode.Text))
+            queryParams.Add($"routeCode={Uri.EscapeDataString(_txtCode.Text.Trim())}");
+
+        if (_cbStatus.SelectedIndex > 0 && _cbStatus.SelectedItem != null)
+            queryParams.Add($"status={Uri.EscapeDataString(_cbStatus.SelectedItem.ToString()!)}");
+
+        string url = "api/admin/routes";
+        if (queryParams.Count > 0) url += "?" + string.Join("&", queryParams);
+
+        var res = await ApiClient.GetAsync<PagedResult<AdminRouteDto>>(url);
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        _dgv.DataSource = res.Data.Items;
+        if (_dgv.Columns["RouteId"] != null) _dgv.Columns["RouteId"].Visible = false;
+        if (_dgv.Columns["RouteCode"] != null) _dgv.Columns["RouteCode"].HeaderText = "Mã tuyến";
+        if (_dgv.Columns["Origin"] != null) _dgv.Columns["Origin"].HeaderText = "Điểm đi";
+        if (_dgv.Columns["Destination"] != null) _dgv.Columns["Destination"].HeaderText = "Điểm đến";
+        if (_dgv.Columns["Status"] != null) _dgv.Columns["Status"].HeaderText = "Trạng thái";
+        if (_dgv.Columns["UpcomingTrips"] != null) _dgv.Columns["UpcomingTrips"].HeaderText = "Chuyến sắp chạy";
+    }
+
+    private async Task EditSelectedAsync()
+    {
+        if (_dgv.CurrentRow?.DataBoundItem is not AdminRouteDto routes)
+        {
+            UiHelper.ShowError("Chọn tuyến để sửa.", FindForm());
+            return;
+        }
+
+        using (var dlg = new formSuaTuyen(routes.RouteId))
+        {
+            if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
+                await LoadAsync();
+        }
+    }
+}
+
+=== FILE: AdminSeatsView.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Forms.Admin.Dialogs;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Views;
+
+/// <summary>
+/// Quản lý sơ đồ ghế theo chuyến (formGhe) - Nhấn ghế trống để mở formDatVeMoi.
+/// </summary>
+public class formGhe : Form
+{
+    private readonly ComboBox _cbTrip;
+    private readonly ModernButton _btnRefresh;
+    private readonly BusChassisControl _chassis;
+    private bool _suppressTripSelect;
+    private int _currentTripId;
+
+    public formGhe()
+    {
+        Text = "Quản lý sơ đồ ghế";
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(22, 18, 22, 18);
+        DoubleBuffered = true;
+
+        var topCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 84,
+            Width = 1020,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(18, 12, 18, 12)
+        };
+
+        topCard.Controls.Add(UiHelper.CreateFieldLabel("CHỌN CHUYẾN XE ĐỂ XEM SƠ ĐỒ GHẾ (NHẤN GHẾ TRỐNG ĐỂ ĐẶT VÉ TẠI QUẦY)", 18, 12));
+        _cbTrip = UiHelper.CreateStyledComboBox(18, 36, 460);
+        _cbTrip.SelectedIndexChanged += async (_, _) =>
+        {
+            if (!_suppressTripSelect && _cbTrip.SelectedItem is TripSelectOption opt)
+            {
+                await LoadTripSeatsAsync(opt.TripId);
+            }
+        };
+
+        _btnRefresh = new ModernButton
+        {
+            Text = "Làm mới",
+            Icon = IconChar.SyncAlt,
+            IconSize = 13,
+            FillColor = AppTheme.PrimarySoft,
+            HoverColor = Color.FromArgb(219, 234, 254),
+            ForeColor = AppTheme.Primary,
+            Size = new Size(124, 36),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(topCard.Width - 144, 32)
+        };
+
+        _btnRefresh.Click += async (_, _) => await LoadAsync();
+
+        topCard.Controls.AddRange(new Control[] { _cbTrip, _btnRefresh });
+
+        var chassisCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 12, 0, 0),
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(14)
+        };
+
+        _chassis = new BusChassisControl { Dock = DockStyle.Fill };
+        _chassis.SeatSelected += async (_, seat) =>
+        {
+            if (_currentTripId <= 0 || seat.Status != SeatStatuses.Available)
+                return;
+
+            using var dlg = new formDatVeMoi(_currentTripId, seat.SeatId);
+            if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
+            {
+                await LoadTripSeatsAsync(_currentTripId);
+            }
+        };
+
+        chassisCard.Controls.Add(_chassis);
+
+        var spacer = new Panel { Dock = DockStyle.Top, Height = 12, BackColor = AppTheme.CanvasBg };
+        Controls.Add(chassisCard);
+        Controls.Add(spacer);
+        Controls.Add(topCard);
+
+        Load += async (_, _) => await LoadAsync();
+    }
+
+    public async Task LoadAsync(int? focusTripId = null)
+    {
+        var res = await ApiClient.GetAsync<PagedResult<AdminTripDto>>("api/admin/trips");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        var items = res.Data.Items.Select(t => new TripSelectOption(t.TripId, $"{t.TripCode} - {t.RouteName} - ({t.DepartureTime:HH:mm dd/MM}) - [{t.Status}]")).ToList();
+
+        _suppressTripSelect = true;
+        _cbTrip.DataSource = items;
+        _cbTrip.DisplayMember = nameof(TripSelectOption.Display);
+        _cbTrip.ValueMember = nameof(TripSelectOption.TripId);
+
+        var targetID = focusTripId ?? (_cbTrip.SelectedIndex > 0 ? _currentTripId : items.FirstOrDefault()?.TripId);
+        if (items.Any(i => i.TripId == targetID))
+        {
+            _cbTrip.SelectedValue = targetID;
+        }
+        _suppressTripSelect = false;
+
+        if (_cbTrip.SelectedItem is TripSelectOption option)
+        {
+            await LoadTripSeatsAsync(option.TripId);
+        }
+    }
+
+    private async Task LoadTripSeatsAsync(int tripId)
+    {
+        _currentTripId = tripId;
+
+        var res = await ApiClient.GetAsync<AdminTripSeatsResponseData>($"api/admin/trips/{tripId}/seats");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        _chassis.BindSeats(res.Data.Seats);
+    }
+
+    private sealed record TripSelectOption(int TripId, string Display);
+}
+
+=== FILE: AdminStaffView.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Forms.Admin.Dialogs;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using FontAwesome.Sharp;
+using System.Windows.Forms.Design;
+
+namespace BusBooking.Client.Forms.Admin.Views;
+
+/// <summary>
+/// Quản lý quyền truy cập nhân viên (formQuanLyTruyCap) - Chỉ dành cho Admin.
+/// </summary>
+public class formQuanLyTruyCap : Form
+{
+    private readonly ModernButton _btnRefresh;
+    private readonly ModernButton _btnAdd;
+    private readonly ModernButton _btnUnlock;
+    private readonly ModernButton _btnLock;
+    private readonly DataGridView _dgvAccounts;
+    private readonly DataGridView _dgvPermissions;
+
+    public formQuanLyTruyCap()
+    {
+        Text = "Quản lý quyền truy cập";
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(22, 18, 22, 18);
+        DoubleBuffered = true;
+
+        var split = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = AppTheme.CanvasBg
+        };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 70f));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 30f));
+
+        var accCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 0, 12),
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(16)
+        };
+
+        var accHeader = new TableLayoutPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 48,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = AppTheme.CardSurface,
+            Margin = new Padding(0),
+            Padding = new Padding(0)
+        };
+        accHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        accHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        accHeader.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+        var lblAccTitle = new Label
+        {
+            Text = "Danh sách tài khoản nhân viên",
+            Font = AppTheme.CardTitleFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            AutoEllipsis = true
+        };
+
+        _btnAdd = new ModernButton
+        {
+            Text = "Thêm nhân viên",
+            Icon = IconChar.UserPlus,
+            IconSize = 13,
+            FillColor = AppTheme.Primary,
+            HoverColor = AppTheme.PrimaryHover,
+            ForeColor = Color.White,
+            Size = new Size(150, 36),
+            Margin = new Padding(0, 0, 8, 0)
+        };
+        _btnAdd.Click += async (_, _) => await AddStaffAsync();
+
+        _btnUnlock = new ModernButton
+        {
+            Text = "Mở khóa tài khoản",
+            Icon = IconChar.Unlock,
+            IconSize = 13,
+            FillColor = AppTheme.SuccessBg,
+            HoverColor = Color.FromArgb(187, 247, 208),
+            ForeColor = AppTheme.SuccessFg,
+            Size = new Size(168, 36),
+            Margin = new Padding(0, 0, 8, 0)
+        };
+        _btnUnlock.Click += async (_, _) => await UnlockSelectedAsync();
+
+        _btnLock = new ModernButton
+        {
+            Text = "Khóa tài khoản",
+            Icon = IconChar.Ban,
+            IconSize = 13,
+            FillColor = AppTheme.DangerBg,
+            HoverColor = Color.FromArgb(254, 202, 202),
+            ForeColor = AppTheme.DangerFg,
+            Size = new Size(176, 36),
+            Margin = new Padding(0)
+        };
+        _btnLock.Click += async (_, _) => await LockSelectedAsync();
+
+        _btnRefresh = new ModernButton
+        {
+            Text = "Tải lại",
+            Icon = IconChar.SyncAlt,
+            IconSize = 13,
+            FillColor = AppTheme.PrimarySoft,
+            HoverColor = Color.FromArgb(219, 234, 254),
+            ForeColor = AppTheme.Primary,
+            Size = new Size(100, 36),
+            Margin = new Padding(0, 0, 8, 0)
+        };
+        _btnRefresh.Click += async (_, _) => await LoadAsync();
+
+        var accActions = new FlowLayoutPanel
+        {
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
+            Anchor = AnchorStyles.Right,
+            BackColor = AppTheme.CardSurface,
+            Margin = new Padding(8, 0, 0, 0),
+            Padding = new Padding(0)
+        };
+        accActions.Controls.Add(_btnRefresh);
+        accActions.Controls.Add(_btnAdd);
+        accActions.Controls.Add(_btnUnlock);
+        accActions.Controls.Add(_btnLock);
+
+        accHeader.Controls.Add(lblAccTitle, 0, 0);
+        accHeader.Controls.Add(accActions, 1, 0);
+
+        _dgvAccounts = new DataGridView { Dock = DockStyle.Fill };
+        ModernGridHelper.ApplyModernStyle(_dgvAccounts, "Status");
+        _dgvAccounts.SelectionChanged += (_, _) => UpdateActionButtons();
+
+        accCard.Controls.Add(_dgvAccounts);
+        accCard.Controls.Add(accHeader);
+
+        var permCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0),
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(16)
+        };
+        permCard.Controls.Add(new Label
+        {
+            Text = "Bảng phân quyền theo vai trò",
+            Font = AppTheme.CardTitleFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            Dock = DockStyle.Top,
+            Height = 25
+        });
+
+        _dgvPermissions = new DataGridView
+        {
+            Dock = DockStyle.Fill,
+            DefaultCellStyle = { WrapMode = DataGridViewTriState.True }
+        };
+        ModernGridHelper.ApplyModernStyle(_dgvPermissions);
+        _dgvPermissions.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
+
+        permCard.Controls.Add(_dgvPermissions);
+        _dgvPermissions.BringToFront();
+
+        split.Controls.Add(accCard, 0, 0);
+        split.Controls.Add(permCard, 0, 1);
+        Controls.Add(split);
+    }
+
+    public async Task LoadAsync()
+    {
+        var res = await ApiClient.GetAsync<StaffAccountsResponseData>("api/admin/staff-accounts");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        _dgvAccounts.DataSource = res.Data.Accounts;
+        if (_dgvAccounts.Columns["AccountId"] != null) _dgvAccounts.Columns["AccountId"].Visible = false;
+        if (_dgvAccounts.Columns["FullName"] != null) _dgvAccounts.Columns["FullName"].HeaderText = "Họ và tên";
+        if (_dgvAccounts.Columns["Email"] != null) _dgvAccounts.Columns["Email"].HeaderText = "Email";
+        if (_dgvAccounts.Columns["Role"] != null) _dgvAccounts.Columns["Role"].HeaderText = "Vai trò";
+        if (_dgvAccounts.Columns["Status"] != null) _dgvAccounts.Columns["Status"].HeaderText = "Trạng thái";
+        UpdateActionButtons();
+
+        _dgvPermissions.DataSource = res.Data.Permissions.Select(p => new
+        {
+            VaiTro = p.Role,
+            ChucNangDuocPhep = string.Join(", ", p.Functions)
+        }).ToList();
+        if (_dgvPermissions.Columns["VaiTro"] != null)
+        {
+            _dgvPermissions.Columns["VaiTro"].HeaderText = "Vai trò";
+            _dgvPermissions.Columns["VaiTro"].FillWeight = 28;
+        }
+        if (_dgvPermissions.Columns["ChucNangDuocPhep"] != null)
+        {
+            _dgvPermissions.Columns["ChucNangDuocPhep"].HeaderText = "Quyền";
+            _dgvPermissions.Columns["ChucNangDuocPhep"].FillWeight = 72;
+        }
+    }
+
+    private void UpdateActionButtons()
+    {
+        if (_dgvAccounts.CurrentRow?.DataBoundItem is not StaffAccountDto acc)
+        {
+            _btnUnlock.Enabled = false;
+            _btnLock.Enabled = false;
+            return;
+        }
+
+        bool isLocked = string.Equals(acc.Status, AccountStatuses.Locked, StringComparison.OrdinalIgnoreCase);
+        _btnUnlock.Enabled = isLocked;
+        _btnLock.Enabled = !isLocked;
+    }
+
+    private async Task LockSelectedAsync()
+    {
+        if (_dgvAccounts.CurrentRow?.DataBoundItem is not StaffAccountDto acc)
+        {
+            UiHelper.ShowError("Chọn một tài khoản nhân viên.", FindForm());
+            return;
+        }
+
+        if (MessageBox.Show(FindForm(),
+                $"Xác nhận khóa tài khoản {acc.FullName} ({acc.Email})?",
+                "Xác nhận khóa", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+
+        var res = await ApiClient.PutAsync<LockStaffResponseData>($"api/admin/staff-accounts/{acc.AccountId}/lock");
+        if (!res.Success)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        UiHelper.ShowInfo($"Đã khóa tài khoản {acc.Email}.", FindForm());
+        await LoadAsync();
+    }
+
+    private async Task AddStaffAsync()
+    {
+        using var dlg = new frmAddStaff();
+        if (dlg.ShowDialog(FindForm()) != DialogResult.OK)
+            return;
+
+        var req = dlg.RequestData;
+        var res = await ApiClient.PostAsync<StaffAccountDto>("api/admin/staff-accounts", req);
+        if (!res.Success)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        UiHelper.ShowInfo($"Đã thêm nhân viên {req.Email}.", FindForm());
+        await LoadAsync();
+    }
+
+    private async Task UnlockSelectedAsync()
+    {
+        if (_dgvAccounts.CurrentRow?.DataBoundItem is not StaffAccountDto acc)
+        {
+            UiHelper.ShowError("Chọn một tài khoản nhân viên.", FindForm());
+            return;
+        }
+
+        if (MessageBox.Show(FindForm(),
+                $"Xác nhận mở khóa tài khoản {acc.FullName} ({acc.Email})?",
+                "Xác nhận mở khóa", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            return;
+
+        var res = await ApiClient.PutAsync<LockStaffResponseData>($"api/admin/staff-accounts/{acc.AccountId}/unlock");
+        if (!res.Success)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        UiHelper.ShowInfo($"Đã mở khóa tài khoản {acc.Email}.", FindForm());
+        await LoadAsync();
+    }
+}
+
+=== FILE: AdminSupportView.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Views;
+
+/// <summary>
+/// Khung nội dung hỗ trợ (UserControl)
+/// </summary>
+public class formNoiDungHoTro : UserControl
+{
+    private readonly Label _lblChatHeader;
+    private readonly ModernButton _btnClaim;
+    private readonly ModernButton _btnResolve;
+    private readonly DoubleBufferedFlowLayoutPanel _flowMessages;
+    private readonly ModernTextBox _txtReply;
+    private readonly ModernButton _btnSend;
+
+    private readonly HashSet<int> _renderedMessageIds = new();
+    private int _ticketId;
+
+    public event Action? TicketStatusUpdated;
+
+    public formNoiDungHoTro()
+    {
+        BackColor = AppTheme.CardSurface;
+        Font = AppTheme.BodyFont;
+        DoubleBuffered = true;
+
+        var chatCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(0)
+        };
+
+        var chatHeader = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 95,
+            Width = 600,
+            BackColor = AppTheme.CardSurface,
+            Padding = new Padding(16, 12, 16, 12)
+        };
+        chatHeader.Paint += (_, e) =>
+        {
+            using var pen = new Pen(AppTheme.CardBorder);
+            e.Graphics.DrawLine(pen, 0, chatHeader.Height - 1, chatHeader.Width, chatHeader.Height - 1);
+        };
+
+        _lblChatHeader = new Label
+        {
+            Text = "Chọn ticket để xem hội thoại",
+            Font = AppTheme.TitleFont, // Hoặc AppTheme.BodyFont nếu chưa có TitleFont
+            ForeColor = AppTheme.TextPrimary,
+            AutoSize = true,
+            Location = new Point(16, 16)
+        };
+
+        _btnResolve = new ModernButton
+        {
+            Text = "Đã xử lý",
+            Icon = IconChar.Check,
+            IconSize = 12,
+            FillColor = AppTheme.SuccessBg,
+            HoverColor = Color.FromArgb(187, 247, 208),
+            ForeColor = AppTheme.SuccessFg,
+            Size = new Size(150, 34),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(chatHeader.Width - 160, 54)
+        };
+        _btnResolve.Click += async (_, _) => await UpdateStatusAsync(SupportTicketStatuses.Resolved);
+
+        _btnClaim = new ModernButton
+        {
+            Text = "Nhận xử lý",
+            Icon = IconChar.Headset,
+            IconSize = 12,
+            FillColor = AppTheme.PrimarySoft,
+            HoverColor = Color.FromArgb(219, 234, 254),
+            ForeColor = AppTheme.Primary,
+            Size = new Size(150, 34),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(chatHeader.Width - 160, 10)
+        };
+        _btnClaim.Click += async (_, _) => await UpdateStatusAsync(SupportTicketStatuses.Processing);
+
+        chatHeader.Controls.AddRange(new Control[] { _lblChatHeader, _btnClaim, _btnResolve });
+
+        var composer = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 68,
+            BackColor = AppTheme.CardSurface,
+            Padding = new Padding(14)
+        };
+        composer.Paint += (_, e) =>
+        {
+            using var pen = new Pen(AppTheme.CardBorder);
+            e.Graphics.DrawLine(pen, 0, 0, composer.Width, 0);
+        };
+
+        _btnSend = new ModernButton
+        {
+            Text = "Gửi",
+            Icon = IconChar.PaperPlane,
+            IconSize = 13,
+            FillColor = AppTheme.Primary,
+            HoverColor = AppTheme.PrimaryHover,
+            Size = new Size(100, 40),
+            Dock = DockStyle.Right
+        };
+        _btnSend.Click += async (_, _) => await SendReplyAsync();
+
+        var composerGap = new Panel { Dock = DockStyle.Right, Width = 10, BackColor = AppTheme.CardSurface };
+
+        _txtReply = new ModernTextBox
+        {
+            Dock = DockStyle.Fill,
+            Icon = IconChar.Pen,
+            PlaceholderText = "Nhập phản hồi..."
+        };
+
+        _txtReply.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode == Keys.Enter)
+            {
+                e.SuppressKeyPress = true;
+                await SendReplyAsync();
+            }
+        };
+
+        composer.Controls.Add(_txtReply);
+        composer.Controls.Add(composerGap);
+        composer.Controls.Add(_btnSend);
+
+        _flowMessages = new DoubleBufferedFlowLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            AutoScroll = true,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            BackColor = Color.White,
+            Padding = new Padding(12)
+        };
+
+        chatCard.Controls.Add(_flowMessages);
+        chatCard.Controls.Add(composer);
+        chatCard.Controls.Add(chatHeader);
+        Controls.Add(chatCard);
+
+        SignalRService.Instance.MessageReceived += OnMessageReceived;
+    }
+
+    private void OnMessageReceived(SupportMessageDto msg)
+    {
+        SignalRService.SafeInvoke(this, () => AppendRealtimeMessage(msg));
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            SignalRService.Instance.MessageReceived -= OnMessageReceived;
+        }
+        base.Dispose(disposing);
+    }
+
+    public async Task LoadTicketAsync(SupportTicketSummaryDto ticket)
+    {
+        _ticketId = ticket.TicketId;
+        _lblChatHeader.Text = $"#{_ticketId} - {ticket.CustomerName}";
+
+        var res = await ApiClient.GetAsync<List<SupportMessageDto>>($"api/admin/support/tickets/{_ticketId}/messages");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        _renderedMessageIds.Clear();
+        _flowMessages.SuspendLayout();
+        _flowMessages.Controls.Clear();
+
+        foreach (var msg in res.Data)
+        {
+            AddMessage(msg);
+        }
+        _flowMessages.ResumeLayout();
+        ScrollToBottom();
+    }
+
+    public void AddMessage(SupportMessageDto msg)
+    {
+        if (msg.Id > 0 && !_renderedMessageIds.Add(msg.Id))
+            return;
+
+        bool isMe = string.Equals(msg.SenderRole, UserRoles.Admin, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(msg.SenderRole, UserRoles.Support, StringComparison.OrdinalIgnoreCase);
+        int rowW = Math.Max(420, _flowMessages.ClientSize.Width - 36);
+        _flowMessages.Controls.Add(new ChatBubbleControl(msg, isMe, rowW));
+    }
+
+    public void AppendRealtimeMessage(SupportMessageDto msg)
+    {
+        if (msg.TicketId != _ticketId) return;
+        AddMessage(msg);
+        ScrollToBottom();
+    }
+
+    private void ScrollToBottom()
+    {
+        if (_flowMessages.Controls.Count > 0)
+        {
+            _flowMessages.ScrollControlIntoView(_flowMessages.Controls[_flowMessages.Controls.Count - 1]);
+        }
+    }
+
+    private async Task SendReplyAsync()
+    {
+        if (_ticketId <= 0)
+        {
+            UiHelper.ShowError("Chọn ticket hỗ trợ.", FindForm());
+            return;
+        }
+
+        string text = _txtReply.Text.Trim();
+        if (string.IsNullOrWhiteSpace(text)) return;
+
+        if (!SignalRService.Instance.IsConnected)
+        {
+            await SignalRService.Instance.StartAsync();
+            if (!SignalRService.Instance.IsConnected)
+            {
+                UiHelper.ShowError("Không thể kết nối tới máy chủ hỗ trợ.", FindForm());
+                return;
+            }
+        }
+
+        _btnSend.Enabled = false;
+        try
+        {
+            bool sent = await SignalRService.Instance.SendMessageAsync(_ticketId, text);
+            if (sent)
+            {
+                _txtReply.Text = string.Empty;
+            }
+            else
+            {
+                UiHelper.ShowError("Gửi tin nhắn thất bại.", FindForm());
+            }
+        }
+        finally
+        {
+            _btnSend.Enabled = true;
+        }
+    }
+
+    private async Task UpdateStatusAsync(string status)
+    {
+        if (_ticketId <= 0)
+        {
+            UiHelper.ShowError("Chọn ticket hỗ trợ.", FindForm());
+            return;
+        }
+        var request = new UpdateSupportTicketStatusRequest { Status = status };
+        var res = await ApiClient.PutAsync<UpdateSupportTicketStatusResponseData>($"api/admin/support/tickets/{_ticketId}/status", request);
+        if (!res.Success)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+        TicketStatusUpdated?.Invoke();
+
+    }
+}
+
+/// <summary>
+/// Hỗ trợ khách hàng (formHoTroKhachHang)
+/// </summary>
+public class formHoTroKhachHang : Form
+{
+    private readonly ComboBox _cbStatus;
+    private readonly ModernTextBox _txtTitle;
+    private readonly ModernButton _btnFilter;
+    private readonly DataGridView _dgvTickets;
+    private readonly formNoiDungHoTro _chatPanel;
+
+    private int _selectedTicketId;
+    private bool _suppressSelectionChanged;
+
+    public formHoTroKhachHang()
+    {
+        Text = "Hỗ trợ khách hàng";
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(22, 18, 22, 18);
+        DoubleBuffered = true;
+
+        var split = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            RowCount = 1,
+            BackColor = AppTheme.CanvasBg
+        };
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 48f));
+        split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 52f));
+
+        var queueCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 10, 0),
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(16)
+        };
+
+        var filterBar = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 52,
+            BackColor = AppTheme.CardSurface
+        };
+        _txtTitle = new ModernTextBox
+        {
+            Location = new Point(0, 8),
+            Size = new Size(185, 38),
+            Icon = IconChar.Search,
+            PlaceholderText = "Tìm tiêu đề..."
+        };
+        _cbStatus = UiHelper.CreateStyledComboBox(193, 10, 155);
+        _cbStatus.Items.AddRange(new object[]
+        {
+            "Tất cả",
+            SupportTicketStatuses.Pending,
+            SupportTicketStatuses.Processing,
+            SupportTicketStatuses.WaitingCustomer,
+            SupportTicketStatuses.Resolved
+        });
+        _cbStatus.SelectedIndex = 0;
+
+        _btnFilter = new ModernButton
+        {
+            Text = "Lọc",
+            Icon = IconChar.Search,
+            IconSize = 13,
+            FillColor = AppTheme.PrimarySoft,
+            HoverColor = Color.FromArgb(219, 234, 254),
+            ForeColor = AppTheme.Primary,
+            Location = new Point(356, 8),
+            Size = new Size(82, 38)
+        };
+        _btnFilter.Click += async (_, _) => await LoadAsync();
+        filterBar.Controls.AddRange(new Control[] { _txtTitle, _cbStatus, _btnFilter });
+
+        _dgvTickets = new DataGridView { Dock = DockStyle.Fill };
+        ModernGridHelper.ApplyModernStyle(_dgvTickets, "Status");
+        _dgvTickets.SelectionChanged += async (_, _) =>
+        {
+            if (!_suppressSelectionChanged && _dgvTickets.CurrentRow?.DataBoundItem is SupportTicketSummaryDto ticket)
+            {
+                _selectedTicketId = ticket.TicketId;
+                await _chatPanel.LoadTicketAsync(ticket);
+            }
+        };
+
+        queueCard.Controls.Add(_dgvTickets);
+        queueCard.Controls.Add(filterBar);
+
+        _chatPanel = new formNoiDungHoTro
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(10, 0, 0, 0)
+        };
+        _chatPanel.TicketStatusUpdated += async () => await LoadAsync();
+
+        split.Controls.Add(queueCard, 0, 0);
+        split.Controls.Add(_chatPanel, 1, 0);
+        Controls.Add(split);
+    }
+
+    public async Task LoadAsync()
+    {
+        string title = _txtTitle.Text.Trim();
+        string status;
+        if (_cbStatus.SelectedIndex > 0)
+        {
+            status = _cbStatus.SelectedItem.ToString();
+        }
+        else
+        {
+            status = "";
+        }
+
+        var res = await ApiClient.GetAsync<AdminSupportTicketListResponseData>("api/admin/support/tickets");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        _suppressSelectionChanged = true;
+        _dgvTickets.DataSource = res.Data.Tickets.Items;
+        if (_dgvTickets.Columns["TicketId"] != null) _dgvTickets.Columns["TicketId"].Visible = false;
+        if (_dgvTickets.Columns["Title"] != null) _dgvTickets.Columns["Title"].HeaderText = "Tiêu đề";
+        if (_dgvTickets.Columns["CustomerName"] != null) _dgvTickets.Columns["CustomerName"].HeaderText = "Khách hàng";
+        if (_dgvTickets.Columns["Status"] != null) _dgvTickets.Columns["Status"].HeaderText = "Trạng thái";
+        if (_dgvTickets.Columns["HandlerName"] != null) _dgvTickets.Columns["HandlerName"].HeaderText = "Người xử lý";
+        if (_dgvTickets.Columns["LastMessageAt"] != null)
+        {
+            _dgvTickets.Columns["LastMessageAt"].HeaderText = "Cập nhật";
+            _dgvTickets.Columns["LastMessageAt"].DefaultCellStyle.Format = "HH:mm dd/MM";
+        }
+        _suppressSelectionChanged = false;
+
+        if (res.Data.Tickets.Items.Count > 0)
+        {
+            var target = res.Data.Tickets.Items.FirstOrDefault(t => t.TicketId == _selectedTicketId);
+            if (target != null)
+            {
+                await _chatPanel.LoadTicketAsync(target);
+            }
+        }
+    }
+
+    public void AppendRealtimeMessage(SupportMessageDto msg) => _chatPanel.AppendRealtimeMessage(msg);
+}
+
+=== FILE: AdminTicketsView.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Forms.Admin.Dialogs;
+using BusBooking.Client.Forms.Customer;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Views;
+
+/// <summary>
+/// Quản lý vé (formQuanLyVe) - Tra cứu theo mã vé, chuyến, trạng thái, xem chi tiết & đặt vé tại quầy.
+/// </summary>
+public class formQuanLyVe : Form
+{
+    private readonly ModernTextBox _txtCode;
+    private readonly ComboBox _cbTrip;
+    private readonly ComboBox _cbStatus;
+    private readonly ModernButton _btnSearch;
+    private readonly ModernButton _btnDetail;
+    private readonly ModernButton _btnCounterBook;
+    private readonly DataGridView _dgv;
+
+    public formQuanLyVe()
+    {
+        Text = "Quản lý vé";
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(22, 18, 22, 18);
+        DoubleBuffered = true;
+
+        var card = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(18)
+        };
+
+        var toolbar = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 58,
+            Width = 1040,
+            BackColor = AppTheme.CardSurface
+        };
+
+        _txtCode = new ModernTextBox
+        {
+            Location = new Point(0, 8),
+            Size = new Size(135, 40),
+            Icon = IconChar.Search,
+            PlaceholderText = "Mã vé"
+        };
+
+        _cbStatus = UiHelper.CreateStyledComboBox(145, 11, 145);
+        _cbStatus.Items.AddRange(new object[]
+        {
+            "Tất cả trạng thái",
+            TicketStatuses.PendingPayment,
+            TicketStatuses.Paid,
+            TicketStatuses.Cancelled
+        });
+        _cbStatus.SelectedIndex = 0;
+
+        _btnSearch = new ModernButton
+        {
+            Text = "Lọc",
+            Icon = IconChar.Search,
+            IconSize = 13,
+            FillColor = AppTheme.PrimarySoft,
+            HoverColor = Color.FromArgb(219, 234, 254),
+            ForeColor = AppTheme.Primary,
+            Location = new Point(300, 9),
+            Size = new Size(100, 38)
+        };
+        _btnSearch.Click += async (_, _) => { await LoadAsync(); };
+
+        _btnCounterBook = new ModernButton
+        {
+            Text = "Đặt vé mới",
+            Icon = IconChar.Plus,
+            IconSize = 13,
+            FillColor = AppTheme.Accent,
+            HoverColor = AppTheme.AccentHover,
+            Size = new Size(170, 38),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(toolbar.Width - 170, 9)
+        };
+        _btnCounterBook.Click += async (_, _) =>
+        {
+            using var dlg = new formDatVeMoi();
+            if (dlg.ShowDialog(FindForm()) == DialogResult.OK) await LoadAsync();
+        };
+
+        _btnDetail = new ModernButton
+        {
+            Text = "Chi tiết",
+            Icon = IconChar.TicketAlt,
+            IconSize = 13,
+            FillColor = AppTheme.Primary,
+            HoverColor = AppTheme.PrimaryHover,
+            Size = new Size(170, 38),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(toolbar.Width - 350, 9)
+        };
+        _btnDetail.Click += async (_, _) => await ShowDetailAsync();
+
+        toolbar.Controls.AddRange(new Control[]
+        {
+            _txtCode, _cbStatus, _btnSearch, _btnDetail, _btnCounterBook
+        });
+
+        _dgv = new DataGridView { Dock = DockStyle.Fill };
+        ModernGridHelper.ApplyModernStyle(_dgv, "Status", "Channel");
+        _dgv.DoubleClick += async (_, _) => await ShowDetailAsync();
+
+        card.Controls.Add(_dgv);
+        card.Controls.Add(toolbar);
+        Controls.Add(card);
+    }
+
+    public async Task LoadAsync()
+    {
+        var queryParams = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(_txtCode.Text))
+            queryParams.Add($"ticketCode={Uri.EscapeDataString(_txtCode.Text.Trim())}");
+
+        if (_cbStatus.SelectedIndex > 0 && _cbStatus.SelectedItem != null)
+            queryParams.Add($"status={Uri.EscapeDataString(_cbStatus.SelectedItem.ToString()!)}");
+
+        string url = "api/admin/tickets";
+        if (queryParams.Count > 0) url += "?" + string.Join("&", queryParams);
+        var res = await ApiClient.GetAsync<PagedResult<AdminTicketDto>>(url);
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        _dgv.DataSource = res.Data.Items;
+        if (_dgv.Columns["TicketId"] != null) _dgv.Columns["TicketId"].Visible = false;
+        if (_dgv.Columns["TicketCode"] != null) _dgv.Columns["TicketCode"].HeaderText = "Mã vé";
+        if (_dgv.Columns["TripCode"] != null) _dgv.Columns["TripCode"].HeaderText = "Chuyến";
+        if (_dgv.Columns["PassengerName"] != null) _dgv.Columns["PassengerName"].HeaderText = "Hành khách";
+        if (_dgv.Columns["SeatCode"] != null) _dgv.Columns["SeatCode"].HeaderText = "Ghế";
+        if (_dgv.Columns["TotalAmount"] != null)
+        {
+            _dgv.Columns["TotalAmount"].HeaderText = "Tổng tiền";
+            _dgv.Columns["TotalAmount"].DefaultCellStyle.Format = "N0";
+        }
+        if (_dgv.Columns["Channel"] != null) _dgv.Columns["Channel"].HeaderText = "Kênh bán";
+        if (_dgv.Columns["Status"] != null) _dgv.Columns["Status"].HeaderText = "Trạng thái";
+    }
+
+    private async Task ShowDetailAsync()
+    {
+        if (_dgv.CurrentRow?.DataBoundItem is not AdminTicketDto ticket)
+        {
+            UiHelper.ShowError("Chọn vé để xem", FindForm());
+            return;
+        }
+
+        var res = await ApiClient.GetAsync<AdminTicketDetailDto>($"api/admin/tickets/{ticket.TicketId}");
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        using var dlg = new frmTicketDetail(res.Data);
+        dlg.ShowDialog(FindForm());
+    }
+
+    private sealed record TripFilterItem(int TripId, string Label);
+}
+
+=== FILE: AdminTripsView.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Forms.Admin.Dialogs;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Views;
+
+/// <summary>
+/// Quản lý chuyến xe (formQuanLyChuyenXe) với bộ lọc mã chuyến, tuyến, trạng thái và phân trang.
+/// </summary>
+public class formQuanLyChuyenXe : Form
+{
+    private readonly ModernTextBox _txtCode;
+    private readonly ComboBox _cbStatus;
+    private readonly ModernButton _btnSearch;
+    private readonly ModernButton _btnAdd;
+    private readonly ModernButton _btnEdit;
+    private readonly ModernButton _btnViewSeats;
+    private readonly DataGridView _dgv;
+
+    public event Action<int>? ViewTripSeatsRequested;
+
+    public formQuanLyChuyenXe()
+    {
+        Text = "Quản lý chuyến xe";
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(22, 18, 22, 18);
+        DoubleBuffered = true;
+
+        var card = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(18)
+        };
+
+        var toolbar = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 58,
+            Width = 1040,
+            BackColor = AppTheme.CardSurface
+        };
+
+        _txtCode = new ModernTextBox
+        {
+            Location = new Point(0, 8),
+            Size = new Size(160, 40),
+            Icon = IconChar.Search,
+            PlaceholderText = "Mã chuyến"
+        };
+
+        _cbStatus = UiHelper.CreateStyledComboBox(170, 11, 145);
+        _cbStatus.Items.AddRange(new object[]
+        {
+            "Tất cả trạng thái",
+            TripStatuses.Upcoming,
+            TripStatuses.Running,
+            TripStatuses.Completed,
+            TripStatuses.Cancelled
+        });
+        _cbStatus.SelectedIndex = 0;
+
+        _btnSearch = new ModernButton
+        {
+            Text = "Lọc",
+            Icon = IconChar.Search,
+            IconSize = 13,
+            FillColor = AppTheme.PrimarySoft,
+            HoverColor = Color.FromArgb(219, 234, 254),
+            ForeColor = AppTheme.Primary,
+            Location = new Point(330, 9),
+            Size = new Size(100, 38)
+        };
+        _btnSearch.Click += async (_, _) => { await LoadAsync(); };
+
+        _btnAdd = new ModernButton
+        {
+            Text = "Thêm chuyến",
+            Icon = IconChar.Plus,
+            IconSize = 13,
+            FillColor = AppTheme.Accent,
+            HoverColor = AppTheme.AccentHover,
+            Size = new Size(170, 38),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(toolbar.Width - 170, 9)
+        };
+        _btnAdd.Click += async (_, _) =>
+        {
+            using var dlg = new formThemChuyen();
+            if (dlg.ShowDialog(FindForm()) == DialogResult.OK) 
+                await LoadAsync();
+        };
+
+        _btnEdit = new ModernButton
+        {
+            Text = "Sửa chuyến",
+            Icon = IconChar.PenToSquare,
+            IconSize = 13,
+            FillColor = AppTheme.Primary,
+            HoverColor = AppTheme.PrimaryHover,
+            Size = new Size(170, 38),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(toolbar.Width - 350, 9)
+        };
+        _btnEdit.Click += async (_, _) => await EditSelectedAsync();
+
+        _btnViewSeats = new ModernButton
+        {
+            Text = "Sơ đồ ghế",
+            Icon = IconChar.Chair,
+            IconSize = 13,
+            FillColor = AppTheme.SubtleBg,
+            HoverColor = AppTheme.CardBorder,
+            ForeColor = AppTheme.TextSecondary,
+            Size = new Size(170, 38),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(toolbar.Width - 530, 9)
+        };
+        _btnViewSeats.Click += (_, _) =>
+        {
+            if (_dgv.CurrentRow?.DataBoundItem is AdminTripDto trip)
+                ViewTripSeatsRequested?.Invoke(trip.TripId);
+        };
+
+        toolbar.Controls.AddRange(new Control[]
+        {
+            _txtCode, _cbStatus, _btnSearch, _btnViewSeats, _btnEdit, _btnAdd
+        });
+
+        _dgv = new DataGridView { Dock = DockStyle.Fill };
+        ModernGridHelper.ApplyModernStyle(_dgv, "Status");
+        _dgv.DoubleClick += async (_, _) => await EditSelectedAsync();
+
+        card.Controls.Add(_dgv);
+        card.Controls.Add(toolbar);
+        Controls.Add(card);
+    }
+
+    public async Task LoadAsync()
+    {
+        var queryParams = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(_txtCode.Text))
+            queryParams.Add($"tripCode={Uri.EscapeDataString(_txtCode.Text.Trim())}");
+
+        if (_cbStatus.SelectedIndex > 0 && _cbStatus.SelectedItem != null)
+            queryParams.Add($"status={Uri.EscapeDataString(_cbStatus.SelectedItem.ToString()!)}");
+
+        string url = "api/admin/trips";
+        if (queryParams.Count > 0) url += "?" + string.Join("&", queryParams);
+        
+        var res = await ApiClient.GetAsync<PagedResult<AdminTripDto>>(url);
+        if (!res.Success || res.Data == null)
+        {
+            UiHelper.ShowError(res.Message, FindForm());
+            return;
+        }
+
+        _dgv.DataSource = res.Data.Items;
+        if (_dgv.Columns["TripId"] != null) _dgv.Columns["TripId"].Visible = false;
+        if (_dgv.Columns["TripCode"] != null) _dgv.Columns["TripCode"].HeaderText = "Mã chuyến";
+        if (_dgv.Columns["RouteName"] != null) _dgv.Columns["RouteName"].HeaderText = "Tuyến xe";
+        if (_dgv.Columns["DepartureTime"] != null)
+        {
+            _dgv.Columns["DepartureTime"].HeaderText = "Khởi hành";
+            _dgv.Columns["DepartureTime"].DefaultCellStyle.Format = "HH:mm dd/MM/yyyy";
+        }
+        if (_dgv.Columns["VehiclePlate"] != null) _dgv.Columns["VehiclePlate"].HeaderText = "Biển số";
+        if (_dgv.Columns["DriverName"] != null) _dgv.Columns["DriverName"].HeaderText = "Tài xế";
+        if (_dgv.Columns["AssistantName"] != null) _dgv.Columns["AssistantName"].HeaderText = "Phụ xe";
+        if (_dgv.Columns["Price"] != null)
+        {
+            _dgv.Columns["Price"].HeaderText = "Giá vé";
+            _dgv.Columns["Price"].DefaultCellStyle.Format = "N0";
+        }
+        if (_dgv.Columns["BookedSeats"] != null) _dgv.Columns["BookedSeats"].HeaderText = "Đã đặt";
+        if (_dgv.Columns["TotalSeats"] != null) _dgv.Columns["TotalSeats"].HeaderText = "Tổng ghế";
+        if (_dgv.Columns["Status"] != null) _dgv.Columns["Status"].HeaderText = "Trạng thái";
+    }
+
+    private async Task EditSelectedAsync()
+    {
+        if (_dgv.CurrentRow?.DataBoundItem is not AdminTripDto trip)
+        {
+            UiHelper.ShowError("Chọn chuyến để sửa.", FindForm());
+            return;
+        }
+
+        using (var dlg = new formSuaChuyen(trip.TripId))
+        {
+            if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
+                await LoadAsync();
+        }
+    }
+}
+
+=== FILE: AdminVehiclesView.cs ===
+using BusBooking.Client.Controls;
+using BusBooking.Client.Forms.Admin.Dialogs;
+using BusBooking.Client.Helpers;
+using BusBooking.Client.Services;
+using BusBooking.Client.Theme;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using FontAwesome.Sharp;
+
+namespace BusBooking.Client.Forms.Admin.Views;
+
+/// <summary>
+/// Quản lý xe và Lịch bảo trì (formQuanLyXe).
+/// </summary>
+public class formQuanLyXe : Form
+{
+    private readonly ModernTextBox _txtPlate;
+    private readonly ComboBox _cbStatus;
+    private readonly ModernButton _btnSearch;
+    private readonly ModernButton _btnAddVehicle;
+    private readonly ModernButton _btnEditVehicle;
+    private readonly ModernButton _btnAddMaintenance;
+
+    private readonly DataGridView _dgvVehicles;
+    private readonly DataGridView _dgvMaintenance;
+
+    public formQuanLyXe()
+    {
+        Text = "Quản lý xe & Bảo trì";
+        BackColor = AppTheme.CanvasBg;
+        Font = AppTheme.BodyFont;
+        Padding = new Padding(22, 18, 22, 18);
+        DoubleBuffered = true;
+
+        var split = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            RowCount = 2,
+            ColumnCount = 1,
+            BackColor = AppTheme.CanvasBg
+        };
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 56f));
+        split.RowStyles.Add(new RowStyle(SizeType.Percent, 44f));
+
+        var vehicleCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 0, 0, 10),
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(16)
+        };
+
+        var toolbar = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 54,
+            Width = 1020,
+            BackColor = AppTheme.CardSurface
+        };
+
+        _txtPlate = new ModernTextBox
+        {
+            Location = new Point(0, 6),
+            Size = new Size(195, 40),
+            Icon = IconChar.Search,
+            PlaceholderText = "Biển số"
+        };
+
+        _cbStatus = UiHelper.CreateStyledComboBox(205, 9, 165);
+        _cbStatus.Items.AddRange(new object[]
+        {
+            "Tất cả trạng thái",
+            VehicleStatuses.Active,
+            VehicleStatuses.Maintenance,
+            VehicleStatuses.Inactive
+        });
+        _cbStatus.SelectedIndex = 0;
+
+        _btnSearch = new ModernButton
+        {
+            Text = "Lọc",
+            Icon = IconChar.Search,
+            IconSize = 13,
+            FillColor = AppTheme.PrimarySoft,
+            HoverColor = Color.FromArgb(219, 234, 254),
+            ForeColor = AppTheme.Primary,
+            Location = new Point(380, 7),
+            Size = new Size(100, 38)
+        };
+        _btnSearch.Click += async (_, _) => await LoadAsync();
+
+        _btnAddVehicle = new ModernButton
+        {
+            Text = "Thêm xe",
+            Icon = IconChar.Plus,
+            IconSize = 13,
+            FillColor = AppTheme.Accent,
+            HoverColor = AppTheme.AccentHover,
+            Size = new Size(170, 38),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(toolbar.Width - 170, 7)
+        };
+        _btnAddVehicle.Click += async (_, _) =>
+        {
+            using var dlg = new formThemXe();
+            if (dlg.ShowDialog(FindForm()) == DialogResult.OK) await LoadAsync();
+        };
+
+        _btnEditVehicle = new ModernButton
+        {
+            Text = "Sửa xe",
+            Icon = IconChar.PenToSquare,
+            IconSize = 13,
+            FillColor = AppTheme.Primary,
+            HoverColor = AppTheme.PrimaryHover,
+            Size = new Size(170, 38),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(toolbar.Width - 350, 7)
+        };
+        _btnEditVehicle.Click += async (_, _) => await EditSelectedAsync();
+
+        toolbar.Controls.AddRange(new Control[] { _txtPlate, _cbStatus, _btnSearch, _btnEditVehicle, _btnAddVehicle });
+
+        _dgvVehicles = new DataGridView { Dock = DockStyle.Fill };
+        ModernGridHelper.ApplyModernStyle(_dgvVehicles, "Status");
+        _dgvVehicles.DoubleClick += async (_, _) => await EditSelectedAsync();
+
+        vehicleCard.Controls.Add(_dgvVehicles);
+        vehicleCard.Controls.Add(toolbar);
+
+        var maintCard = new RoundedCardPanel
+        {
+            Dock = DockStyle.Fill,
+            Margin = new Padding(0, 6, 0, 0),
+            CornerRadius = 12,
+            SurfaceColor = AppTheme.CardSurface,
+            BorderColor = AppTheme.CardBorder,
+            Padding = new Padding(16)
+        };
+
+        var maintHeader = new DoubleBufferedPanel
+        {
+            Dock = DockStyle.Top,
+            Height = 46,
+            Width = 1020,
+            BackColor = AppTheme.CardSurface
+        };
+        maintHeader.Controls.Add(new Label
+        {
+            Text = "Lịch bảo trì phương tiện",
+            Font = AppTheme.CardTitleFont,
+            ForeColor = AppTheme.TextPrimary,
+            BackColor = AppTheme.CardSurface,
+            AutoSize = true,
+            Location = new Point(0, 10)
+        });
+
+        _btnAddMaintenance = new ModernButton
+        {
+            Text = "Thêm lịch bảo trì",
+            Icon = IconChar.Wrench,
+            IconSize = 13,
+            FillColor = AppTheme.WarningBg,
+            HoverColor = Color.FromArgb(253, 230, 138),
+            ForeColor = AppTheme.WarningFg,
+            Size = new Size(200, 34),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            Location = new Point(maintHeader.Width - 200, 4)
+        };
+        _btnAddMaintenance.Click += async (_, _) =>
+        {
+            using var dlg = new formBaoTri();
+            if (dlg.ShowDialog(FindForm()) == DialogResult.OK) await LoadAsync();
+        };
+        maintHeader.Controls.Add(_btnAddMaintenance);
+
+        _dgvMaintenance = new DataGridView { Dock = DockStyle.Fill };
+        ModernGridHelper.ApplyModernStyle(_dgvMaintenance);
+
+        maintCard.Controls.Add(_dgvMaintenance);
+        maintCard.Controls.Add(maintHeader);
+
+        split.Controls.Add(vehicleCard, 0, 0);
+        split.Controls.Add(maintCard, 0, 1);
+        Controls.Add(split);
+    }
+
+    public async Task LoadAsync()
+    {
+        string plate = _txtPlate.Text?.Trim() ?? "";
+        string status;
+        if (_cbStatus.SelectedIndex > 0)
+        {
+            status = _cbStatus.SelectedItem.ToString();
+        }
+        else
+        {
+            status = "";
+        }
+        
+        var vehicleRes = await ApiClient.GetAsync<PagedResult<AdminVehicleDto>>("api/admin/vehicles");
+        if (vehicleRes.Success && vehicleRes.Data != null)
+        {
+            _dgvVehicles.DataSource = vehicleRes.Data.Items;
+            if (_dgvVehicles.Columns["VehicleId"] != null) _dgvVehicles.Columns["VehicleId"].Visible = false;
+            if (_dgvVehicles.Columns["VehicleTypeId"] != null) _dgvVehicles.Columns["VehicleTypeId"].Visible = false;
+            if (_dgvVehicles.Columns["LicensePlate"] != null) _dgvVehicles.Columns["LicensePlate"].HeaderText = "Biển số xe";
+            if (_dgvVehicles.Columns["VehicleType"] != null) _dgvVehicles.Columns["VehicleType"].HeaderText = "Loại xe";
+            if (_dgvVehicles.Columns["Status"] != null) _dgvVehicles.Columns["Status"].HeaderText = "Trạng thái";
+        }
+
+        var maintRes = await ApiClient.GetAsync<MaintenanceOverviewDto>("api/admin/maintenance");
+        if (maintRes.Success && maintRes.Data != null)
+        {
+            _dgvMaintenance.DataSource = maintRes.Data.Schedules;
+            _dgvMaintenance.DataSource = maintRes.Data.Schedules;
+            if (_dgvMaintenance.Columns["Id"] != null) _dgvMaintenance.Columns["Id"].Visible = false;
+            if (_dgvMaintenance.Columns["VehicleId"] != null) _dgvMaintenance.Columns["VehicleId"].Visible = false;
+            if (_dgvMaintenance.Columns["LicensePlate"] != null) _dgvMaintenance.Columns["LicensePlate"].HeaderText = "Biển số xe";
+            if (_dgvMaintenance.Columns["StartDate"] != null) _dgvMaintenance.Columns["StartDate"].HeaderText = "Từ ngày";
+            if (_dgvMaintenance.Columns["EndDate"] != null) _dgvMaintenance.Columns["EndDate"].HeaderText = "Đến ngày";
+            if (_dgvMaintenance.Columns["Note"] != null) _dgvMaintenance.Columns["Note"].HeaderText = "Nội dung bảo trì";
+        }
+    }
+
+    private async Task EditSelectedAsync()
+    {
+        if (_dgvVehicles.CurrentRow?.DataBoundItem is not AdminVehicleDto vehicle)
+        {
+            UiHelper.ShowError("Chọn xe để sửa.", FindForm());
+            return;
+        }
+
+        using var dlg = new formSuaXe(vehicle.VehicleId);
+        if (dlg.ShowDialog(FindForm()) == DialogResult.OK)
+            await LoadAsync();
+    }
+}

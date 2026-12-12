@@ -1,0 +1,2706 @@
+﻿
+=== FILE: AdminCustomersController.cs ===
+using BusBooking.Server.Data;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace BusBooking.Server.Controllers.Admin;
+
+[ApiController]
+[Route("api/admin/customers")]
+[Authorize(Roles = $"{UserRoles.Admin},{UserRoles.Support},{UserRoles.Staff}")]
+public class AdminCustomersController : ControllerBase
+{
+    private readonly BusBookingDbContext _db;
+
+    public AdminCustomersController(BusBookingDbContext db)
+    {
+        _db = db;
+    }
+
+    // 48. GET /api/admin/customers
+    [HttpGet]
+    public async Task<IActionResult> SearchCustomers(
+        [FromQuery] string? fullName,
+        [FromQuery] string? email,
+        [FromQuery] string? phone,
+        CancellationToken ct = default)
+    {
+        var query = _db.Users
+            .AsNoTracking()
+            .Where(u => u.Role == UserRoles.Customer);
+
+        if (!string.IsNullOrWhiteSpace(fullName))
+        {
+            string nameFilter = fullName.Trim();
+            query = query.Where(u => u.FullName.Contains(nameFilter));
+        }
+
+        if (!string.IsNullOrWhiteSpace(email))
+        {
+            string emailFilter = email.Trim();
+            query = query.Where(u => u.Email.Contains(emailFilter));
+        }
+
+        if (!string.IsNullOrWhiteSpace(phone))
+        {
+            string phoneFilter = phone.Trim();
+            query = query.Where(u => u.Phone != null && u.Phone.Contains(phoneFilter));
+        }
+
+        int totalItems = await query.CountAsync(ct);
+
+        var items = await query
+            .OrderByDescending(u => u.Id)
+            .Select(u => new AdminCustomerDto
+            {
+                CustomerId = u.Id,
+                FullName = u.FullName,
+                Email = u.Email,
+                Phone = u.Phone,
+                TicketCount = u.Tickets.Count(t => !(t.Status == TicketStatuses.Cancelled && t.PaidAt == null))
+            })
+            .ToListAsync(ct);
+
+        var paged = new PagedResult<AdminCustomerDto>
+        {
+            Items = items,
+            Page = 1,
+            PageSize = items.Count,
+            TotalItems = items.Count
+        };
+
+        return Ok(ApiResponse<PagedResult<AdminCustomerDto>>.Ok(paged, "Thành công"));
+    }
+
+    // 49. GET /api/admin/customers/{customerId}
+    [HttpGet("{customerId:int}")]
+    public async Task<IActionResult> GetCustomerDetail(int customerId, CancellationToken ct)
+    {
+        var customer = await _db.Users
+            .AsNoTracking()
+            .Where(u => u.Id == customerId && u.Role == UserRoles.Customer)
+            .Select(u => new AdminCustomerDetailDto
+            {
+                CustomerId = u.Id,
+                FullName = u.FullName,
+                Email = u.Email,
+                Phone = u.Phone,
+                Tickets = u.Tickets
+                    .OrderByDescending(tk => tk.CreatedAt)
+                    .ThenByDescending(tk => tk.Id)
+                    .Select(tk => new CustomerTicketSummaryDto
+                    {
+                        TicketId = tk.Id,
+                        TicketCode = tk.TicketCode,
+                        RouteName = tk.Trip.Route.Origin + " - " + tk.Trip.Route.Destination,
+                        DepartureTime = tk.Trip.DepartureTime,
+                        Status = tk.Status
+                    })
+                    .ToList()
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (customer == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy khách hàng"));
+
+        return Ok(ApiResponse<AdminCustomerDetailDto>.Ok(customer, "Thành công"));
+    }
+}
+
+
+=== FILE: AdminDashboardController.cs ===
+using BusBooking.Server.Data;
+using BusBooking.Server.Services;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace BusBooking.Server.Controllers.Admin;
+
+[ApiController]
+[Route("api/admin/dashboard")]
+[Authorize(Roles = $"{UserRoles.Admin},{UserRoles.Staff},{UserRoles.Support}")]
+public class AdminDashboardController : ControllerBase
+{
+    private readonly BusBookingDbContext _db;
+    private readonly ISeatLockService _seatLockService;
+
+    public AdminDashboardController(BusBookingDbContext db, ISeatLockService seatLockService)
+    {
+        _db = db;
+        _seatLockService = seatLockService;
+    }
+
+    // 23. GET /api/admin/dashboard/stats
+    [HttpGet("stats")]
+    public async Task<IActionResult> GetStats(CancellationToken ct)
+    {
+        await _seatLockService.ReleaseExpiredLocksAsync(ct: ct);
+
+        var today = DateTime.Today;
+        var tomorrow = today.AddDays(1);
+        var now = DateTime.Now;
+
+        var soldTodayQuery = _db.Tickets
+            .AsNoTracking()
+            .Where(t => t.Status == TicketStatuses.Paid
+                        && (t.PaidAt ?? t.CreatedAt) >= today
+                        && (t.PaidAt ?? t.CreatedAt) < tomorrow);
+
+        int ticketsToday = await soldTodayQuery.CountAsync(ct);
+        decimal revenueToday = await soldTodayQuery.SumAsync(t => (decimal?)t.TotalAmount, ct) ?? 0m;
+
+        int tripsToday = await _db.Trips
+            .AsNoTracking()
+            .CountAsync(tr => tr.Status != TripStatuses.Cancelled
+                              && tr.DepartureTime >= today
+                              && tr.DepartureTime < tomorrow, ct);
+
+        var upcomingTrips = await _db.Trips
+            .AsNoTracking()
+            .Where(tr => tr.Status == TripStatuses.Upcoming && tr.DepartureTime >= now)
+            .OrderBy(tr => tr.DepartureTime)
+            .Take(10)
+            .Select(tr => new UpcomingTripDto
+            {
+                TripId = tr.Id,
+                TripCode = tr.TripCode,
+                RouteName = tr.Route.Origin + " - " + tr.Route.Destination,
+                DepartureTime = tr.DepartureTime,
+                TotalSeats = tr.TripSeats.Count,
+                BookedSeats = tr.TripSeats.Count(s => s.Status != SeatStatuses.Available)
+            })
+            .ToListAsync(ct);
+
+        var data = new DashboardStatsDto
+        {
+            TicketsToday = ticketsToday,
+            TripsToday = tripsToday,
+            RevenueToday = revenueToday,
+            UpcomingTrips = upcomingTrips
+        };
+
+        return Ok(ApiResponse<DashboardStatsDto>.Ok(data, "Thành công"));
+    }
+
+    // 24. GET /api/admin/dashboard/upcoming-trips
+    [HttpGet("upcoming-trips")]
+    public async Task<IActionResult> GetUpcomingTrips(
+        CancellationToken ct = default)
+    {
+
+        await _seatLockService.ReleaseExpiredLocksAsync(ct: ct);
+
+        var now = DateTime.Now;
+        var query = _db.Trips
+            .AsNoTracking()
+            .Where(tr => tr.Status == TripStatuses.Upcoming && tr.DepartureTime >= now);
+
+        int totalItems = await query.CountAsync(ct);
+
+        var items = await query
+            .OrderBy(tr => tr.DepartureTime)
+            .Select(tr => new UpcomingTripDto
+            {
+                TripId = tr.Id,
+                TripCode = tr.TripCode,
+                RouteName = tr.Route.Origin + " - " + tr.Route.Destination,
+                DepartureTime = tr.DepartureTime,
+                TotalSeats = tr.TripSeats.Count,
+                BookedSeats = tr.TripSeats.Count(s => s.Status != SeatStatuses.Available)
+            })
+            .ToListAsync(ct);
+
+        var paged = new PagedResult<UpcomingTripDto>
+        {
+            Items = items,
+            Page = 1,
+            PageSize = items.Count,
+            TotalItems = items.Count
+        };
+
+        return Ok(ApiResponse<PagedResult<UpcomingTripDto>>.Ok(paged, "Thành công"));
+    }
+}
+
+
+=== FILE: AdminRevenueController.cs ===
+using System.Globalization;
+using BusBooking.Server.Data;
+using BusBooking.Server.Helpers;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace BusBooking.Server.Controllers.Admin;
+
+[ApiController]
+[Route("api/admin/revenue")]
+[Authorize(Roles = UserRoles.Admin)]
+public class AdminRevenueController : ControllerBase
+{
+    private readonly BusBookingDbContext _db;
+
+    public AdminRevenueController(BusBookingDbContext db)
+    {
+        _db = db;
+    }
+
+    // 53. GET /api/admin/revenue
+    [HttpGet]
+    public async Task<IActionResult> GetRevenue(
+        [FromQuery] string? fromDate,
+        [FromQuery] string? toDate,
+        CancellationToken ct = default)
+    {
+        DateTime endDate;
+        DateTime startDate;
+
+        if (string.IsNullOrWhiteSpace(toDate))
+        {
+            endDate = DateTime.Today;
+        }
+        else if (!InputParseHelper.TryParseDate(toDate, allowGeneralFallback: false, out endDate))
+        {
+            return BadRequest(ApiResponse.Fail("Định dạng toDate không hợp lệ (yyyy-MM-dd)"));
+        }
+
+        if (string.IsNullOrWhiteSpace(fromDate))
+        {
+            startDate = endDate.AddDays(-29);
+        }
+        else if (!InputParseHelper.TryParseDate(fromDate, allowGeneralFallback: false, out startDate))
+        {
+            return BadRequest(ApiResponse.Fail("Định dạng fromDate không hợp lệ (yyyy-MM-dd)"));
+        }
+
+        if (startDate > endDate)
+            return BadRequest(ApiResponse.Fail("fromDate không được lớn hơn toDate"));
+
+        var endExclusive = endDate.AddDays(1);
+
+        var rows = await _db.Tickets
+            .AsNoTracking()
+            .Where(t => t.Status == TicketStatuses.Paid
+                        && (t.PaidAt ?? t.CreatedAt) >= startDate
+                        && (t.PaidAt ?? t.CreatedAt) < endExclusive)
+            .Select(t => new
+            {
+                EffectiveDate = (t.PaidAt ?? t.CreatedAt).Date,
+                t.TotalAmount
+            })
+            .ToListAsync(ct);
+
+        // Số vé đã bán và doanh thu dùng chung tập vé ở trên.
+        var details = rows
+            .GroupBy(r => r.EffectiveDate)
+            .OrderByDescending(g => g.Key)
+            .Select(g => new DailyRevenueDto
+            {
+                Date = g.Key.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                TicketsSold = g.Count(),
+                Total = g.Sum(x => x.TotalAmount)
+            })
+            .ToList();
+
+        var data = new RevenueReportDto
+        {
+            FromDate = startDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ToDate = endDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            TotalRevenue = rows.Sum(r => r.TotalAmount),
+            TicketsSold = rows.Count,
+            Details = details
+        };
+
+        return Ok(ApiResponse<RevenueReportDto>.Ok(data, "Thành công"));
+    }
+}
+
+
+=== FILE: AdminRoutesController.cs ===
+using System.Data;
+using BusBooking.Server.Data;
+using BusBooking.Server.Entities;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using Route = BusBooking.Server.Entities.Route;
+
+namespace BusBooking.Server.Controllers.Admin;
+
+[ApiController]
+[Route("api/admin/routes")]
+[Authorize(Roles = $"{UserRoles.Admin},{UserRoles.Staff}")]
+public class AdminRoutesController : ControllerBase
+{
+    private readonly BusBookingDbContext _db;
+
+    public AdminRoutesController(BusBookingDbContext db)
+    {
+        _db = db;
+    }
+
+    // 30. GET /api/admin/routes
+    [HttpGet]
+    public async Task<IActionResult> GetRoutes(
+        [FromQuery] string? routeCode,
+        [FromQuery] string? status,
+        CancellationToken ct = default)
+    {
+
+        var now = DateTime.Now;
+        var query = _db.Routes.AsNoTracking().AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(routeCode))
+        {
+            string codeFilter = routeCode.Trim();
+            query = query.Where(r => r.RouteCode.Contains(codeFilter));
+        }
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            string statusFilter = status.Trim();
+            query = query.Where(r => r.Status == statusFilter);
+        }
+
+        int totalItems = await query.CountAsync(ct);
+
+        var items = await query
+            .OrderBy(r => r.RouteCode)
+            .Select(r => new AdminRouteDto
+            {
+                RouteId = r.Id,
+                RouteCode = r.RouteCode,
+                Origin = r.Origin,
+                Destination = r.Destination,
+                Status = r.Status,
+                UpcomingTrips = r.Trips.Count(tr => tr.Status == TripStatuses.Upcoming && tr.DepartureTime >= now)
+            })
+            .ToListAsync(ct);
+
+        var paged = new PagedResult<AdminRouteDto>
+        {
+            Items = items,
+            Page = 1,
+            PageSize = items.Count,
+            TotalItems = items.Count
+        };
+
+        return Ok(ApiResponse<PagedResult<AdminRouteDto>>.Ok(paged, "Thành công"));
+    }
+
+    // 31. POST /api/admin/routes
+    [HttpPost]
+    public async Task<IActionResult> CreateRoute([FromBody] CreateRouteRequest request, CancellationToken ct)
+    {
+        var validationError = ValidateRouteInput(request);
+        if (validationError != null)
+            return validationError;
+
+        string origin = request.Origin.Trim();
+        string destination = request.Destination.Trim();
+
+        bool duplicate = await _db.Routes
+            .AsNoTracking()
+            .AnyAsync(r => r.Origin.ToLower() == origin.ToLower()
+                           && r.Destination.ToLower() == destination.ToLower(), ct);
+
+        if (duplicate)
+            return Conflict(ApiResponse.Fail("Tuyến xe đã tồn tại"));
+
+        string routeCode = await GenerateNextRouteCodeAsync(ct);
+
+        await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+
+        var route = new Route
+        {
+            RouteCode = routeCode,
+            Origin = origin,
+            Destination = destination,
+            DistanceKm = request.DistanceKm,
+            DurationMinutes = request.DurationMinutes,
+            Status = RouteStatuses.Active,
+            CreatedAt = DateTime.Now
+        };
+
+        _db.Routes.Add(route);
+        await _db.SaveChangesAsync(ct);
+
+        var points = new List<RoutePoint>();
+        AddPoints(points, route.Id, RoutePointTypes.Pickup, request.PickupPoints);
+        AddPoints(points, route.Id, RoutePointTypes.Dropoff, request.DropoffPoints);
+
+        _db.RoutePoints.AddRange(points);
+        await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+
+        var data = new CreateRouteResponseData
+        {
+            RouteId = route.Id,
+            RouteCode = route.RouteCode
+        };
+
+        return StatusCode(StatusCodes.Status201Created, ApiResponse<CreateRouteResponseData>.Ok(data, "Thêm tuyến thành công"));
+    }
+
+    // 32. GET /api/admin/routes/{routeId}
+    [HttpGet("{routeId:int}")]
+    public async Task<IActionResult> GetRouteDetail(int routeId, CancellationToken ct)
+    {
+        var route = await _db.Routes
+            .AsNoTracking()
+            .Include(r => r.RoutePoints)
+            .FirstOrDefaultAsync(r => r.Id == routeId, ct);
+
+        if (route == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy tuyến xe"));
+
+        var orderedPoints = route.RoutePoints
+            .OrderBy(p => p.OrderIndex)
+            .ThenBy(p => p.Id)
+            .Select(p => new RoutePointDto
+            {
+                Id = p.Id,
+                Type = p.Type,
+                Name = p.Name,
+                Address = p.Address
+            })
+            .ToList();
+
+        var data = new RouteDetailDto
+        {
+            RouteId = route.Id,
+            RouteCode = route.RouteCode,
+            Origin = route.Origin,
+            Destination = route.Destination,
+            DistanceKm = route.DistanceKm,
+            DurationMinutes = route.DurationMinutes,
+            Status = route.Status,
+            PickupPoints = orderedPoints.Where(p => p.Type == RoutePointTypes.Pickup).ToList(),
+            DropoffPoints = orderedPoints.Where(p => p.Type == RoutePointTypes.Dropoff).ToList()
+        };
+
+        return Ok(ApiResponse<RouteDetailDto>.Ok(data, "Thành công"));
+    }
+
+    // 33. PUT /api/admin/routes/{routeId}
+    [HttpPut("{routeId:int}")]
+    public async Task<IActionResult> UpdateRoute(int routeId, [FromBody] UpdateRouteRequest request, CancellationToken ct)
+    {
+        var validationError = ValidateRouteInput(request);
+        if (validationError != null)
+            return validationError;
+
+        string status = request.Status?.Trim() ?? string.Empty;
+        if (status != RouteStatuses.Active && status != RouteStatuses.Inactive)
+            return BadRequest(ApiResponse.Fail("Trạng thái tuyến xe không hợp lệ"));
+
+        var route = await _db.Routes
+            .Include(r => r.RoutePoints)
+            .FirstOrDefaultAsync(r => r.Id == routeId, ct);
+
+        if (route == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy tuyến xe"));
+
+        string origin = request.Origin.Trim();
+        string destination = request.Destination.Trim();
+
+        bool duplicate = await _db.Routes
+            .AsNoTracking()
+            .AnyAsync(r => r.Id != routeId
+                           && r.Origin.ToLower() == origin.ToLower()
+                           && r.Destination.ToLower() == destination.ToLower(), ct);
+
+        if (duplicate)
+            return Conflict(ApiResponse.Fail("Tuyến bị trùng"));
+
+        var toDelete = new List<RoutePoint>();
+        var toAdd = new List<RoutePoint>();
+
+        SyncRoutePoints(route, RoutePointTypes.Pickup, request.PickupPoints, toAdd, toDelete);
+        SyncRoutePoints(route, RoutePointTypes.Dropoff, request.DropoffPoints, toAdd, toDelete);
+
+        await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+
+        if (toDelete.Count > 0)
+        {
+            var deleteIds = toDelete.Select(p => p.Id).ToList();
+            bool hasTicketReferences = await _db.Tickets.AnyAsync(
+                t => deleteIds.Contains(t.PickupPointId) || deleteIds.Contains(t.DropoffPointId), ct);
+
+            if (hasTicketReferences)
+            {
+                await transaction.RollbackAsync(ct);
+                return Conflict(ApiResponse.Fail("Không thể xóa điểm đón/trả đã được sử dụng trong vé đặt"));
+            }
+
+            _db.RoutePoints.RemoveRange(toDelete);
+        }
+
+        if (toAdd.Count > 0)
+        {
+            _db.RoutePoints.AddRange(toAdd);
+        }
+
+        route.Origin = origin;
+        route.Destination = destination;
+        route.DistanceKm = request.DistanceKm;
+        route.DurationMinutes = request.DurationMinutes;
+        route.Status = status;
+
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            await transaction.RollbackAsync(ct);
+            return Conflict(ApiResponse.Fail("Không thể xóa điểm đón/trả đang được sử dụng hoặc dữ liệu tuyến bị trùng"));
+        }
+
+        await transaction.CommitAsync(ct);
+
+        return Ok(ApiResponse<object>.Ok(new { routeId = route.Id }, "Cập nhật tuyến thành công"));
+    }
+
+    private IActionResult? ValidateRouteInput(CreateRouteRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Origin) || string.IsNullOrWhiteSpace(request.Destination))
+            return BadRequest(ApiResponse.Fail("Điểm đi và điểm đến không được để trống"));
+
+        if (string.Equals(request.Origin.Trim(), request.Destination.Trim(), StringComparison.OrdinalIgnoreCase))
+            return BadRequest(ApiResponse.Fail("Điểm đi và điểm đến không thể trùng nhau"));
+
+        if (request.DistanceKm.HasValue && request.DistanceKm.Value <= 0)
+            return BadRequest(ApiResponse.Fail("Quãng đường phải lớn hơn 0"));
+
+        if (request.DurationMinutes.HasValue && request.DurationMinutes.Value <= 0)
+            return BadRequest(ApiResponse.Fail("Thời gian di chuyển dự kiến phải lớn hơn 0"));
+
+        if (request.PickupPoints == null || request.PickupPoints.Count == 0 ||
+            request.DropoffPoints == null || request.DropoffPoints.Count == 0)
+        {
+            return BadRequest(ApiResponse.Fail("Tuyến xe phải có ít nhất 1 điểm đón và 1 điểm trả"));
+        }
+
+        if (request.PickupPoints.Any(p => p == null || string.IsNullOrWhiteSpace(p.Name) || string.IsNullOrWhiteSpace(p.Address)) ||
+            request.DropoffPoints.Any(p => p == null || string.IsNullOrWhiteSpace(p.Name) || string.IsNullOrWhiteSpace(p.Address)))
+        {
+            return BadRequest(ApiResponse.Fail("Tên và địa chỉ điểm đón/trả không được để trống"));
+        }
+
+        return null;
+    }
+
+    private static void AddPoints(List<RoutePoint> target, int routeId, string type, List<RoutePointInputDto> inputs)
+    {
+        for (int i = 0; i < inputs.Count; i++)
+        {
+            target.Add(new RoutePoint
+            {
+                RouteId = routeId,
+                Type = type,
+                Name = inputs[i].Name.Trim(),
+                Address = inputs[i].Address.Trim(),
+                OrderIndex = i + 1
+            });
+        }
+    }
+
+    private static void SyncRoutePoints(
+        Route route,
+        string type,
+        List<RoutePointInputDto> inputs,
+        List<RoutePoint> toAdd,
+        List<RoutePoint> toDelete)
+    {
+        var existing = route.RoutePoints.Where(p => p.Type == type).ToList();
+        var unmatchedExisting = new List<RoutePoint>(existing);
+
+        for (int i = 0; i < inputs.Count; i++)
+        {
+            var input = inputs[i];
+            int orderIndex = i + 1;
+            string name = input.Name.Trim();
+            string address = input.Address.Trim();
+
+            RoutePoint? match = null;
+            if (input.Id.HasValue && input.Id.Value > 0)
+            {
+                match = unmatchedExisting.FirstOrDefault(p => p.Id == input.Id.Value);
+            }
+
+            // Fallback khớp theo tên nếu client gửi PUT không kèm Id của điểm dừng
+            match ??= unmatchedExisting.FirstOrDefault(
+                p => string.Equals(p.Name.Trim(), name, StringComparison.OrdinalIgnoreCase));
+
+            if (match != null)
+            {
+                match.Name = name;
+                match.Address = address;
+                match.OrderIndex = orderIndex;
+                unmatchedExisting.Remove(match);
+            }
+            else
+            {
+                toAdd.Add(new RoutePoint
+                {
+                    RouteId = route.Id,
+                    Type = type,
+                    Name = name,
+                    Address = address,
+                    OrderIndex = orderIndex
+                });
+            }
+        }
+
+        toDelete.AddRange(unmatchedExisting);
+    }
+
+    private async Task<string> GenerateNextRouteCodeAsync(CancellationToken ct)
+    {
+        int nextSeq = (await _db.Routes.MaxAsync(r => (int?)r.Id, ct) ?? 0) + 1;
+        string code = $"T{nextSeq:D3}";
+        while (await _db.Routes.AnyAsync(r => r.RouteCode == code, ct))
+        {
+            nextSeq++;
+            code = $"T{nextSeq:D3}";
+        }
+        return code;
+    }
+}
+
+
+=== FILE: AdminStaffController.cs ===
+using System.ComponentModel.DataAnnotations;
+using BusBooking.Server.Data;
+using BusBooking.Server.Entities;
+using BusBooking.Server.Extensions;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace BusBooking.Server.Controllers.Admin;
+
+[ApiController]
+[Route("api/admin/staff-accounts")]
+[Authorize(Roles = UserRoles.Admin)]
+public class AdminStaffController : ControllerBase
+{
+    private static readonly List<RolePermissionDto> RolePermissionsMatrix = new()
+    {
+        new RolePermissionDto
+        {
+            Role = UserRoles.Admin,
+            Functions = new List<string>
+            {
+                "Tổng quan hệ thống",
+                "Quản lý chuyến xe",
+                "Quản lý tuyến xe",
+                "Quản lý xe và bảo trì",
+                "Quản lý ghế",
+                "Quản lý vé",
+                "Quản lý quyền truy cập",
+                "Tra cứu khách hàng",
+                "Hỗ trợ khách hàng",
+                "Báo cáo doanh thu"
+            }
+        },
+        new RolePermissionDto
+        {
+            Role = UserRoles.Staff,
+            Functions = new List<string>
+            {
+                "Tổng quan hệ thống",
+                "Quản lý chuyến xe",
+                "Quản lý tuyến xe",
+                "Quản lý xe và bảo trì",
+                "Quản lý ghế",
+                "Quản lý vé",
+                "Tra cứu khách hàng"
+            }
+        },
+        new RolePermissionDto
+        {
+            Role = UserRoles.Support,
+            Functions = new List<string>
+            {
+                "Tổng quan hệ thống",
+                "Tra cứu khách hàng",
+                "Hỗ trợ khách hàng"
+            }
+        }
+    };
+
+    private const int MinPasswordLength = 6;
+    private static readonly EmailAddressAttribute EmailValidator = new();
+
+    private readonly BusBookingDbContext _db;
+
+    public AdminStaffController(BusBookingDbContext db)
+    {
+        _db = db;
+    }
+
+    // 46. GET /api/admin/staff-accounts
+    [HttpGet]
+    public async Task<IActionResult> GetStaffAccounts(CancellationToken ct)
+    {
+        var accounts = await _db.Users
+            .AsNoTracking()
+            .Where(u => u.Role == UserRoles.Staff || u.Role == UserRoles.Support || u.Role == UserRoles.Admin)
+            .OrderBy(u => u.Role)
+            .ThenBy(u => u.FullName)
+            .Select(u => new StaffAccountDto
+            {
+                AccountId = u.Id,
+                FullName = u.FullName,
+                Email = u.Email,
+                Role = u.Role,
+                Status = u.Status
+            })
+            .ToListAsync(ct);
+
+        var data = new StaffAccountsResponseData
+        {
+            Accounts = accounts,
+            Permissions = RolePermissionsMatrix
+        };
+
+        return Ok(ApiResponse<StaffAccountsResponseData>.Ok(data, "Thành công"));
+    }
+
+    // POST /api/admin/staff-accounts
+    [HttpPost]
+    public async Task<IActionResult> CreateStaffAccount([FromBody] CreateStaffRequest request, CancellationToken ct)
+    {
+        if (request == null ||
+            string.IsNullOrWhiteSpace(request.FullName) ||
+            string.IsNullOrWhiteSpace(request.Email) ||
+            string.IsNullOrWhiteSpace(request.Password))
+        {
+            return BadRequest(ApiResponse.Fail("Vui lòng điền đầy đủ họ tên, email và mật khẩu"));
+        }
+
+        string role = request.Role?.Trim() ?? string.Empty;
+        if (role != UserRoles.Staff && role != UserRoles.Support)
+            return BadRequest(ApiResponse.Fail("Vai trò chỉ được là Nhân viên (Staff) hoặc Hỗ trợ (Support)"));
+
+        string email = request.Email.Trim().ToLowerInvariant();
+        if (!EmailValidator.IsValid(email))
+            return BadRequest(ApiResponse.Fail("Định dạng email không hợp lệ"));
+
+        if (request.Password.Length < MinPasswordLength)
+            return BadRequest(ApiResponse.Fail($"Mật khẩu phải có ít nhất {MinPasswordLength} ký tự"));
+
+        if (await _db.Users.AnyAsync(u => u.Email == email, ct))
+            return Conflict(ApiResponse.Fail("Email đã được sử dụng"));
+
+        var user = new User
+        {
+            FullName = request.FullName.Trim(),
+            Email = email,
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password),
+            Role = role,
+            Status = AccountStatuses.Active,
+            CreatedAt = DateTime.Now
+        };
+        _db.Users.Add(user);
+
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            return Conflict(ApiResponse.Fail("Email đã được sử dụng"));
+        }
+
+        var data = new StaffAccountDto
+        {
+            AccountId = user.Id,
+            FullName = user.FullName,
+            Email = user.Email,
+            Role = user.Role,
+            Status = user.Status
+        };
+
+        return Ok(ApiResponse<StaffAccountDto>.Ok(data, "Đã thêm nhân viên"));
+    }
+
+    // 47. PUT /api/admin/staff-accounts/{accountId}/lock
+    [HttpPut("{accountId:int}/lock")]
+    public async Task<IActionResult> LockStaffAccount(int accountId, CancellationToken ct)
+    {
+        if (!User.TryGetUserId(out int currentAdminId))
+            return Unauthorized(ApiResponse.Fail("Token thiếu hoặc không hợp lệ"));
+
+        var account = await _db.Users.FirstOrDefaultAsync(
+            u => u.Id == accountId && u.Role != UserRoles.Customer, ct);
+
+        if (account == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy tài khoản nhân viên"));
+
+        if (account.Id == currentAdminId || account.Role == UserRoles.Admin)
+            return BadRequest(ApiResponse.Fail("Không thể khóa tài khoản Quản trị viên"));
+
+        // Nhân viên đang được phân công làm tài xế/phụ xe cho chuyến sắp chạy hoặc đang chạy:
+        // khóa lúc này thì chuyến vẫn bán vé mà không có người chạy. Bắt đổi người hoặc hủy chuyến trước.
+        var assignedTrip = await _db.Trips
+            .AsNoTracking()
+            .Where(tr => (tr.DriverId == accountId || tr.AssistantId == accountId)
+                         && (tr.Status == TripStatuses.Upcoming || tr.Status == TripStatuses.Running))
+            .OrderBy(tr => tr.DepartureTime)
+            .Select(tr => new { tr.TripCode, tr.DepartureTime, IsDriver = tr.DriverId == accountId })
+            .FirstOrDefaultAsync(ct);
+        if (assignedTrip != null)
+        {
+            return Conflict(ApiResponse.Fail(
+                $"Nhân viên đang làm {(assignedTrip.IsDriver ? "tài xế" : "phụ xe")} chuyến {assignedTrip.TripCode} " +
+                $"lúc {assignedTrip.DepartureTime:dd/MM/yyyy HH:mm}. Hãy đổi người hoặc hủy chuyến trước khi khóa tài khoản."));
+        }
+
+        account.Status = AccountStatuses.Locked;
+        await _db.SaveChangesAsync(ct);
+
+        var data = new LockStaffResponseData
+        {
+            AccountId = account.Id,
+            Status = account.Status
+        };
+
+        return Ok(ApiResponse<LockStaffResponseData>.Ok(data, "Đã khóa tài khoản"));
+    }
+
+    // PUT /api/admin/staff-accounts/{accountId}/unlock
+    [HttpPut("{accountId:int}/unlock")]
+    public async Task<IActionResult> UnlockStaffAccount(int accountId, CancellationToken ct)
+    {
+        if (!User.TryGetUserId(out _))
+            return Unauthorized(ApiResponse.Fail("Token thiếu hoặc không hợp lệ"));
+
+        var account = await _db.Users.FirstOrDefaultAsync(
+            u => u.Id == accountId && u.Role != UserRoles.Customer, ct);
+
+        if (account == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy tài khoản nhân viên"));
+
+        account.Status = AccountStatuses.Active;
+        await _db.SaveChangesAsync(ct);
+
+        var data = new LockStaffResponseData
+        {
+            AccountId = account.Id,
+            Status = account.Status
+        };
+
+        return Ok(ApiResponse<LockStaffResponseData>.Ok(data, "Đã mở khóa tài khoản"));
+    }
+}
+
+
+=== FILE: AdminSupportController.cs ===
+using BusBooking.Server.Data;
+using BusBooking.Server.Extensions;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace BusBooking.Server.Controllers.Admin;
+
+[ApiController]
+[Route("api/admin/support")]
+[Authorize(Roles = $"{UserRoles.Admin},{UserRoles.Support}")]
+public class AdminSupportController : ControllerBase
+{
+    private readonly BusBookingDbContext _db;
+
+    public AdminSupportController(BusBookingDbContext db)
+    {
+        _db = db;
+    }
+
+    // 50. GET /api/admin/support/tickets
+    [HttpGet("tickets")]
+    public async Task<IActionResult> GetSupportTickets(
+        [FromQuery] string? status,
+        [FromQuery] string? title,
+        [FromQuery] int? handlerId,
+        CancellationToken ct = default)
+    {
+        var statusCounts = await _db.SupportTickets
+            .AsNoTracking()
+            .GroupBy(t => t.Status)
+            .Select(g => new { Status = g.Key, Count = g.Count() })
+            .ToListAsync(ct);
+
+        var stats = new SupportStatisticsDto
+        {
+            Total = statusCounts.Sum(x => x.Count),
+            Pending = statusCounts.FirstOrDefault(x => x.Status == SupportTicketStatuses.Pending)?.Count ?? 0,
+            Processing = statusCounts.FirstOrDefault(x => x.Status == SupportTicketStatuses.Processing)?.Count ?? 0,
+            WaitingCustomer = statusCounts.FirstOrDefault(x => x.Status == SupportTicketStatuses.WaitingCustomer)?.Count ?? 0,
+            Resolved = statusCounts.FirstOrDefault(x => x.Status == SupportTicketStatuses.Resolved)?.Count ?? 0
+        };
+
+        var query = _db.SupportTickets.AsNoTracking().AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            string statusFilter = status.Trim();
+            query = query.Where(t => t.Status == statusFilter);
+        }
+
+        if (!string.IsNullOrWhiteSpace(title))
+        {
+            string titleFilter = title.Trim();
+            query = query.Where(t => t.Title.Contains(titleFilter));
+        }
+
+        if (handlerId.HasValue && handlerId.Value > 0)
+        {
+            query = query.Where(t => t.HandlerId == handlerId.Value);
+        }
+
+        int totalItems = await query.CountAsync(ct);
+
+        var items = await query
+            .OrderByDescending(t => t.UpdatedAt)
+            .ThenByDescending(t => t.Id)
+            .Select(t => new SupportTicketSummaryDto
+            {
+                TicketId = t.Id,
+                Title = t.Title,
+                CustomerName = t.Customer.FullName,
+                Status = t.Status,
+                HandlerName = t.Handler != null ? t.Handler.FullName : null,
+                LastMessageAt = t.UpdatedAt
+            })
+            .ToListAsync(ct);
+
+        var data = new AdminSupportTicketListResponseData
+        {
+            Statistics = stats,
+            Tickets = new PagedResult<SupportTicketSummaryDto>
+            {
+                Items = items,
+                Page = 1,
+                PageSize = items.Count,
+                TotalItems = items.Count
+            }
+        };
+
+        return Ok(ApiResponse<AdminSupportTicketListResponseData>.Ok(data, "Thành công"));
+    }
+
+    // 51. GET /api/admin/support/tickets/{ticketId}/messages
+    [HttpGet("tickets/{ticketId:int}/messages")]
+    public async Task<IActionResult> GetTicketMessages(int ticketId, CancellationToken ct)
+    {
+        bool exists = await _db.SupportTickets.AsNoTracking().AnyAsync(t => t.Id == ticketId, ct);
+        if (!exists)
+            return NotFound(ApiResponse.Fail("Không tìm thấy ticket hỗ trợ"));
+
+        var messages = await _db.SupportMessages
+            .AsNoTracking()
+            .Where(m => m.SupportTicketId == ticketId)
+            .OrderBy(m => m.SentAt)
+            .ThenBy(m => m.Id)
+            .Select(m => new SupportMessageDto
+            {
+                Id = m.Id,
+                TicketId = m.SupportTicketId,
+                SenderId = m.SenderId,
+                SenderRole = m.SenderRole,
+                Content = m.Content,
+                SentAt = m.SentAt
+            })
+            .ToListAsync(ct);
+
+        return Ok(ApiResponse<List<SupportMessageDto>>.Ok(messages, "Thành công"));
+    }
+
+    // 52. PUT /api/admin/support/tickets/{ticketId}/status
+    [HttpPut("tickets/{ticketId:int}/status")]
+    public async Task<IActionResult> UpdateTicketStatus(
+        int ticketId,
+        [FromBody] UpdateSupportTicketStatusRequest request,
+        CancellationToken ct)
+    {
+        if (!User.TryGetUserId(out int userId))
+            return Unauthorized(ApiResponse.Fail("Token thiếu hoặc không hợp lệ"));
+
+        string targetStatus = request.Status?.Trim() ?? string.Empty;
+        if (targetStatus != SupportTicketStatuses.Processing && targetStatus != SupportTicketStatuses.Resolved)
+            return BadRequest(ApiResponse.Fail("Trạng thái mới chỉ hỗ trợ 'Đang xử lý' hoặc 'Đã xử lý'"));
+
+        var ticket = await _db.SupportTickets.FirstOrDefaultAsync(t => t.Id == ticketId, ct);
+        if (ticket == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy ticket hỗ trợ"));
+
+        ticket.Status = targetStatus;
+        ticket.HandlerId = userId;
+        ticket.UpdatedAt = DateTime.Now;
+
+        await _db.SaveChangesAsync(ct);
+
+        var data = new UpdateSupportTicketStatusResponseData
+        {
+            TicketId = ticket.Id,
+            Status = ticket.Status,
+            HandlerId = userId
+        };
+
+        return Ok(ApiResponse<UpdateSupportTicketStatusResponseData>.Ok(data, "Cập nhật trạng thái thành công"));
+    }
+}
+
+
+=== FILE: AdminTicketsController.cs ===
+using System.ComponentModel.DataAnnotations;
+using System.Data;
+using BusBooking.Server.Data;
+using BusBooking.Server.Entities;
+using BusBooking.Server.Extensions;
+using BusBooking.Server.Helpers;
+using BusBooking.Server.Services;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace BusBooking.Server.Controllers.Admin;
+
+[ApiController]
+[Route("api/admin/tickets")]
+[Authorize(Roles = $"{UserRoles.Admin},{UserRoles.Support},{UserRoles.Staff}")]
+public class AdminTicketsController : ControllerBase
+{
+    private static readonly EmailAddressAttribute EmailValidator = new();
+
+    private readonly BusBookingDbContext _db;
+    private readonly ISeatLockService _seatLockService;
+    private readonly ISeatBroadcaster _seatBroadcaster;
+
+    public AdminTicketsController(BusBookingDbContext db, ISeatLockService seatLockService, ISeatBroadcaster seatBroadcaster)
+    {
+        _db = db;
+        _seatLockService = seatLockService;
+        _seatBroadcaster = seatBroadcaster;
+    }
+
+    // POST /api/admin/tickets/holds/{tripId}/seats/{seatId}: nhân viên quầy bấm chọn ghế thì giữ ghế ngay.
+    [HttpPost("holds/{tripId:int}/seats/{seatId:int}")]
+    public async Task<IActionResult> HoldSeat(int tripId, int seatId, CancellationToken ct)
+    {
+        if (!User.TryGetUserId(out int staffId))
+            return Unauthorized(ApiResponse.Fail("Token thiếu hoặc không hợp lệ"));
+
+        bool open = await _db.Trips.AsNoTracking().AnyAsync(
+            t => t.Id == tripId && t.Status == TripStatuses.Upcoming && t.DepartureTime > DateTime.Now, ct);
+        if (!open)
+            return Conflict(ApiResponse.Fail("Chuyến xe hiện không còn mở đặt vé"));
+
+        await _seatLockService.ReleaseExpiredLocksAsync(tripId, ct);
+
+        var (outcome, heldUntil) = await _seatLockService.HoldSeatAsync(
+            tripId, seatId, staffId, int.MaxValue, TimeSpan.FromMinutes(5), ct);
+
+        return outcome switch
+        {
+            SeatHoldOutcome.Held => Ok(ApiResponse<SeatHoldResponseData>.Ok(
+                new SeatHoldResponseData { SeatId = seatId, HeldUntil = heldUntil }, "Đã giữ ghế trong 5 phút")),
+            _ => Conflict(ApiResponse.Fail("Ghế vừa có người khác chọn, vui lòng chọn ghế khác"))
+        };
+    }
+
+    // DELETE /api/admin/tickets/holds/{tripId}/seats/{seatId}: bỏ chọn một ghế.
+    [HttpDelete("holds/{tripId:int}/seats/{seatId:int}")]
+    public async Task<IActionResult> ReleaseSeat(int tripId, int seatId, CancellationToken ct)
+    {
+        if (!User.TryGetUserId(out int staffId))
+            return Unauthorized(ApiResponse.Fail("Token thiếu hoặc không hợp lệ"));
+
+        int released = await _seatLockService.ReleaseHoldsAsync(tripId, staffId, seatId, ct);
+        return Ok(ApiResponse<int>.Ok(released, "Đã bỏ giữ ghế"));
+    }
+
+    // DELETE /api/admin/tickets/holds/{tripId}: đổi chuyến hoặc đóng hộp đặt vé thì nhả mọi ghế đang giữ.
+    [HttpDelete("holds/{tripId:int}")]
+    public async Task<IActionResult> ReleaseAllSeats(int tripId, CancellationToken ct)
+    {
+        if (!User.TryGetUserId(out int staffId))
+            return Unauthorized(ApiResponse.Fail("Token thiếu hoặc không hợp lệ"));
+
+        int released = await _seatLockService.ReleaseHoldsAsync(tripId, staffId, null, ct);
+        return Ok(ApiResponse<int>.Ok(released, $"Đã bỏ giữ {released} ghế"));
+    }
+
+    // 42. GET /api/admin/tickets
+    [HttpGet]
+    public async Task<IActionResult> GetTickets(
+        [FromQuery] string? ticketCode,
+        [FromQuery] int? tripId,
+        [FromQuery] string? status,
+        CancellationToken ct = default)
+    {
+        await _seatLockService.ReleaseExpiredLocksAsync(tripId, ct);
+
+        // Ẩn vé hủy khi chưa từng thanh toán (hết hạn giữ ghế, đóng QR, MoMo thất bại):
+        // chỉ là đơn nháp bỏ dở, không phải vé "đã hủy" thật.
+        var query = _db.Tickets.AsNoTracking()
+            .Where(tk => !(tk.Status == TicketStatuses.Cancelled && tk.PaidAt == null));
+
+        if (!string.IsNullOrWhiteSpace(ticketCode))
+        {
+            string codeFilter = ticketCode.Trim();
+            query = query.Where(tk => tk.TicketCode.Contains(codeFilter));
+        }
+
+        if (tripId.HasValue && tripId.Value > 0)
+        {
+            query = query.Where(tk => tk.TripId == tripId.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            string statusFilter = status.Trim();
+            query = query.Where(tk => tk.Status == statusFilter);
+        }
+
+        int totalItems = await query.CountAsync(ct);
+
+        var items = await query
+            .OrderByDescending(tk => tk.CreatedAt)
+            .ThenByDescending(tk => tk.Id)
+            .Select(tk => new AdminTicketDto
+            {
+                TicketId = tk.Id,
+                TicketCode = tk.TicketCode,
+                TripCode = tk.Trip.TripCode,
+                PassengerName = tk.PassengerName,
+                SeatCode = tk.Seat.SeatCode,
+                TotalAmount = tk.TotalAmount,
+                Channel = tk.Channel,
+                Status = tk.Status
+            })
+            .ToListAsync(ct);
+
+        var paged = new PagedResult<AdminTicketDto>
+        {
+            Items = items,
+            Page = 1,
+            PageSize = items.Count,
+            TotalItems = items.Count
+        };
+
+        return Ok(ApiResponse<PagedResult<AdminTicketDto>>.Ok(paged, "Thành công"));
+    }
+
+    // 43. GET /api/admin/tickets/{ticketId}
+    [HttpGet("{ticketId:int}")]
+    public async Task<IActionResult> GetTicketDetail(int ticketId, CancellationToken ct)
+    {
+        var ticket = await _db.Tickets
+            .AsNoTracking()
+            .Where(tk => tk.Id == ticketId)
+            .Select(tk => new AdminTicketDetailDto
+            {
+                TicketId = tk.Id,
+                TicketCode = tk.TicketCode,
+                Status = tk.Status,
+                Channel = tk.Channel,
+                Trip = new TicketTripSummaryDto
+                {
+                    TripId = tk.Trip.Id,
+                    TripCode = tk.Trip.TripCode,
+                    RouteName = tk.Trip.Route.Origin + " - " + tk.Trip.Route.Destination,
+                    DepartureTime = tk.Trip.DepartureTime,
+                    VehiclePlate = tk.Trip.Vehicle.LicensePlate
+                },
+                SeatCode = tk.Seat.SeatCode,
+                Passenger = new PassengerInfoDto
+                {
+                    Name = tk.PassengerName,
+                    Phone = tk.PassengerPhone
+                },
+                PickupPoint = tk.PickupPoint.Name,
+                DropoffPoint = tk.DropoffPoint.Name,
+                TotalAmount = tk.TotalAmount,
+                CancelledAt = tk.CancelledAt,
+                CancelledByName = tk.CancelledByName,
+                CancelReason = tk.CancelReason
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (ticket == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy vé"));
+
+        return Ok(ApiResponse<AdminTicketDetailDto>.Ok(ticket, "Thành công"));
+    }
+
+    // POST /api/admin/tickets/{ticketId}/cancel (Hủy một vé, trả ghế về trạng thái trống)
+    // Bắt buộc nhập lý do; lưu lại ai hủy và lúc nào để tra cứu khi có khiếu nại.
+    [HttpPost("{ticketId:int}/cancel")]
+    public async Task<IActionResult> CancelTicket(int ticketId, [FromBody] CancelTicketRequest? request, CancellationToken ct)
+    {
+        string reason = request?.Reason?.Trim() ?? string.Empty;
+        if (reason.Length < 3)
+            return BadRequest(ApiResponse.Fail("Vui lòng nhập lý do hủy vé (ít nhất 3 ký tự)"));
+        if (reason.Length > 500)
+            return BadRequest(ApiResponse.Fail("Lý do hủy vé tối đa 500 ký tự"));
+
+        if (!User.TryGetUserId(out int staffUserId))
+            return Unauthorized(ApiResponse.Fail("Token thiếu hoặc không hợp lệ"));
+
+        var staff = await _db.Users
+            .AsNoTracking()
+            .Where(u => u.Id == staffUserId)
+            .Select(u => new { u.FullName, u.Role })
+            .FirstOrDefaultAsync(ct);
+        string staffName = staff == null ? $"#{staffUserId}" : $"{staff.FullName} ({staff.Role})";
+
+        await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+
+        var ticket = await _db.Tickets
+            .Include(tk => tk.Trip).ThenInclude(tr => tr.Route)
+            .Include(tk => tk.Seat)
+            .FirstOrDefaultAsync(tk => tk.Id == ticketId, ct);
+
+        if (ticket == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy vé"));
+
+        if (ticket.Status == TicketStatuses.Cancelled)
+            return Conflict(ApiResponse.Fail($"Vé {ticket.TicketCode} đã bị hủy trước đó"));
+
+        if (ticket.Trip.Status != TripStatuses.Upcoming)
+            return Conflict(ApiResponse.Fail($"Chuyến {ticket.Trip.TripCode} đang ở trạng thái \"{ticket.Trip.Status}\", không thể hủy vé"));
+
+        ticket.Status = TicketStatuses.Cancelled;
+        ticket.CancelledAt = DateTime.Now;
+        ticket.CancelledByUserId = staffUserId;
+        ticket.CancelledByName = staffName;
+        ticket.CancelReason = reason;
+
+        // Trả ghế nếu không còn vé hiệu lực nào khác đang giữ ghế này.
+        bool seatStillUsed = await _db.Tickets.AnyAsync(
+            tk => tk.SeatId == ticket.SeatId && tk.Id != ticket.Id && tk.Status != TicketStatuses.Cancelled, ct);
+        if (!seatStillUsed)
+        {
+            ticket.Seat.Status = SeatStatuses.Available;
+            ticket.Seat.LockedUntil = null;
+            ticket.Seat.HeldByUserId = null;
+        }
+
+        // Nếu mọi vé trong đơn đều đã hủy thì hủy luôn đơn, để thanh toán MoMo đến muộn
+        // không thể "hồi sinh" đơn này.
+        if (ticket.OrderId.HasValue)
+        {
+            var order = await _db.Orders
+                .Include(o => o.Tickets)
+                .FirstOrDefaultAsync(o => o.Id == ticket.OrderId.Value, ct);
+            if (order != null && order.Tickets.All(t => t.Status == TicketStatuses.Cancelled))
+                order.Status = TicketStatuses.Cancelled;
+        }
+
+        if (ticket.CustomerId.HasValue)
+        {
+            _db.Notifications.Add(new Notification
+            {
+                UserId = ticket.CustomerId.Value,
+                Type = NotificationTypes.TicketCancelled,
+                Title = "Vé của bạn đã bị hủy",
+                Content = $"Vé {ticket.TicketCode} (ghế {ticket.Seat.SeatCode}) chuyến {ticket.Trip.TripCode} " +
+                          $"({ticket.Trip.Route.Origin} - {ticket.Trip.Route.Destination}) khởi hành lúc " +
+                          $"{ticket.Trip.DepartureTime:dd/MM/yyyy HH:mm} đã bị hủy bởi nhà xe. Lý do: {reason}",
+                IsRead = false,
+                CreatedAt = DateTime.Now
+            });
+        }
+
+        await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        await _seatBroadcaster.SeatsChangedAsync(ticket.TripId);
+
+        return Ok(ApiResponse.Ok(null, $"Đã hủy vé {ticket.TicketCode} và trả ghế {ticket.Seat.SeatCode}"));
+    }
+
+    // 45. POST /api/admin/tickets (Đặt vé trực tiếp tại quầy)
+    [HttpPost]
+    public async Task<IActionResult> CreateCounterTicket([FromBody] CounterBookingRequest request, CancellationToken ct)
+    {
+        var seatIds = BookingCodeHelper.NormalizeSeatIds(request.SeatIds, request.SeatId);
+
+        if (request.TripId <= 0 ||
+            seatIds.Count == 0 ||
+            request.PickupPointId <= 0 ||
+            request.DropoffPointId <= 0 ||
+            string.IsNullOrWhiteSpace(request.PassengerName) ||
+            string.IsNullOrWhiteSpace(request.PassengerPhone))
+        {
+            return BadRequest(ApiResponse.Fail("Dữ liệu gửi lên thiếu hoặc sai định dạng"));
+        }
+
+        if (!BookingCodeHelper.IsValidPhone(request.PassengerPhone))
+            return BadRequest(ApiResponse.Fail("Số điện thoại hành khách không hợp lệ"));
+
+        string? normalizedEmail = null;
+        if (!string.IsNullOrWhiteSpace(request.PassengerEmail))
+        {
+            normalizedEmail = request.PassengerEmail.Trim();
+            if (!EmailValidator.IsValid(normalizedEmail))
+                return BadRequest(ApiResponse.Fail("Định dạng email hành khách không hợp lệ"));
+        }
+
+        var trip = await _db.Trips
+            .AsNoTracking()
+            .FirstOrDefaultAsync(tr => tr.Id == request.TripId, ct);
+
+        if (trip == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy chuyến xe"));
+
+        if (trip.Status != TripStatuses.Upcoming)
+            return Conflict(ApiResponse.Fail("Chuyến xe hiện không còn mở đặt vé"));
+
+        if (trip.DepartureTime <= DateTime.Now)
+            return Conflict(ApiResponse.Fail("Chuyến xe đã khởi hành, không thể bán vé"));
+
+        var seatCodes = await _db.TripSeats
+            .AsNoTracking()
+            .Where(s => seatIds.Contains(s.Id) && s.TripId == request.TripId)
+            .ToDictionaryAsync(s => s.Id, s => s.SeatCode, ct);
+        if (seatCodes.Count != seatIds.Count)
+            return NotFound(ApiResponse.Fail("Không tìm thấy ghế trên chuyến xe này"));
+
+        bool validPickup = await _db.RoutePoints.AsNoTracking().AnyAsync(
+            p => p.Id == request.PickupPointId && p.RouteId == trip.RouteId && p.Type == RoutePointTypes.Pickup, ct);
+        bool validDropoff = await _db.RoutePoints.AsNoTracking().AnyAsync(
+            p => p.Id == request.DropoffPointId && p.RouteId == trip.RouteId && p.Type == RoutePointTypes.Dropoff, ct);
+
+        if (!validPickup || !validDropoff)
+            return BadRequest(ApiResponse.Fail("Điểm đón hoặc điểm trả không hợp lệ cho tuyến xe"));
+
+        int? linkedCustomerId = null;
+        if (normalizedEmail != null)
+        {
+            linkedCustomerId = await _db.Users
+                .AsNoTracking()
+                .Where(u => u.Role == UserRoles.Customer && u.Email.ToLower() == normalizedEmail.ToLower())
+                .Select(u => (int?)u.Id)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        await _seatLockService.ReleaseExpiredLocksAsync(request.TripId, ct);
+
+        var now = DateTime.Now;
+        await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+
+        var freshTrip = await _db.Trips
+            .AsNoTracking()
+            .Where(tr => tr.Id == request.TripId)
+            .Select(tr => new { tr.Status, tr.DepartureTime })
+            .FirstOrDefaultAsync(ct);
+        if (freshTrip == null || freshTrip.Status != TripStatuses.Upcoming || freshTrip.DepartureTime <= DateTime.Now)
+        {
+            await transaction.RollbackAsync(ct);
+            return Conflict(ApiResponse.Fail("Chuyến xe hiện không còn mở đặt vé"));
+        }
+
+        // Truyền mã nhân viên để bán được chính những ghế mình đang giữ.
+        int? staffUserId = User.TryGetUserId(out int staffId) ? staffId : null;
+
+        // Chiếm TẤT CẢ ghế trong cùng transaction: 1 ghế không còn trống là rollback toàn bộ.
+        foreach (int seatId in seatIds)
+        {
+            bool acquired = await _seatLockService.TryAcquireSeatAsync(
+                request.TripId, seatId, SeatStatuses.Booked, lockedUntil: null, now, holderUserId: staffUserId, ct);
+
+            if (!acquired)
+            {
+                await transaction.RollbackAsync(ct);
+                return Conflict(ApiResponse.Fail($"Ghế {seatCodes[seatId]} không còn trống"));
+            }
+        }
+
+        decimal pricePerSeat = trip.Price + trip.Surcharge;
+        string passengerName = request.PassengerName.Trim();
+        string passengerPhone = request.PassengerPhone.Trim();
+
+        // Bán tại quầy thu tiền mặt ngay nên đơn hàng và các vé đều ở trạng thái Đã thanh toán.
+        var order = new Order
+        {
+            OrderCode = BookingCodeHelper.NewOrderCode(now),
+            TripId = trip.Id,
+            CustomerId = linkedCustomerId,
+            ContactName = passengerName,
+            ContactPhone = passengerPhone,
+            ContactEmail = normalizedEmail,
+            TotalAmount = pricePerSeat * seatIds.Count,
+            Channel = BookingChannels.Direct,
+            Status = TicketStatuses.Paid,
+            PaymentMethod = PaymentMethods.Cash,
+            PaidAt = now,
+            CreatedAt = now
+        };
+
+        foreach (int seatId in seatIds)
+        {
+            order.Tickets.Add(new Ticket
+            {
+                TicketCode = BookingCodeHelper.NewTicketCode(now),
+                TripId = trip.Id,
+                SeatId = seatId,
+                CustomerId = linkedCustomerId,
+                PassengerName = passengerName,
+                PassengerPhone = passengerPhone,
+                PassengerEmail = normalizedEmail,
+                PickupPointId = request.PickupPointId,
+                DropoffPointId = request.DropoffPointId,
+                TotalAmount = pricePerSeat,
+                Channel = BookingChannels.Direct,
+                Status = TicketStatuses.Paid,
+                PaymentMethod = PaymentMethods.Cash,
+                PaidAt = now,
+                CreatedAt = now
+            });
+        }
+
+        _db.Orders.Add(order);
+        await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        await _seatBroadcaster.SeatsChangedAsync(trip.Id);
+
+        var data = new CreateTicketResponseData
+        {
+            OrderId = order.Id,
+            OrderCode = order.OrderCode,
+            TotalAmount = order.TotalAmount,
+            Tickets = order.Tickets
+                .Select(t => new OrderTicketDto
+                {
+                    TicketId = t.Id,
+                    TicketCode = t.TicketCode,
+                    SeatCode = seatCodes[t.SeatId],
+                    Amount = t.TotalAmount
+                })
+                .ToList()
+        };
+
+        return StatusCode(
+            StatusCodes.Status201Created,
+            ApiResponse<CreateTicketResponseData>.Ok(data, $"Tạo đơn hàng {order.OrderCode} ({seatIds.Count} vé) thành công"));
+    }
+}
+
+
+=== FILE: AdminTripsController.cs ===
+using System.Data;
+using BusBooking.Server.Data;
+using BusBooking.Server.Entities;
+using BusBooking.Server.Extensions;
+using BusBooking.Server.Helpers;
+using BusBooking.Server.Hubs;
+using BusBooking.Server.Services;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+
+namespace BusBooking.Server.Controllers.Admin;
+
+[ApiController]
+[Route("api/admin/trips")]
+[Authorize(Roles = $"{UserRoles.Admin},{UserRoles.Support},{UserRoles.Staff}")]
+public class AdminTripsController : ControllerBase
+{
+    private static readonly HashSet<string> ValidTripStatuses = new(StringComparer.Ordinal)
+    {
+        TripStatuses.Upcoming,
+        TripStatuses.Running,
+        TripStatuses.Completed,
+        TripStatuses.Cancelled
+    };
+
+    private readonly BusBookingDbContext _db;
+    private readonly ISeatLockService _seatLockService;
+    private readonly IHubContext<SupportHub> _hubContext;
+    private readonly ISeatBroadcaster _seatBroadcaster;
+
+    public AdminTripsController(
+        BusBookingDbContext db,
+        ISeatLockService seatLockService,
+        IHubContext<SupportHub> hubContext,
+        ISeatBroadcaster seatBroadcaster)
+    {
+        _db = db;
+        _seatLockService = seatLockService;
+        _hubContext = hubContext;
+        _seatBroadcaster = seatBroadcaster;
+    }
+
+    // 25. GET /api/admin/trips
+    [HttpGet]
+    public async Task<IActionResult> GetTrips(
+        [FromQuery] string? tripCode,
+        [FromQuery] int? routeId,
+        [FromQuery] string? status,
+        [FromQuery] DateTime? date,
+        CancellationToken ct = default)
+    {
+        await _seatLockService.ReleaseExpiredLocksAsync(ct: ct);
+
+        var query = _db.Trips.AsNoTracking().AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(tripCode))
+        {
+            string codeFilter = tripCode.Trim();
+            query = query.Where(tr => tr.TripCode.Contains(codeFilter));
+        }
+
+        if (routeId.HasValue && routeId.Value > 0)
+        {
+            query = query.Where(tr => tr.RouteId == routeId.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            string statusFilter = status.Trim();
+            query = query.Where(tr => tr.Status == statusFilter);
+        }
+
+        if (date.HasValue)
+        {
+            var start = date.Value.Date;
+            var end = start.AddDays(1);
+            query = query.Where(tr => tr.DepartureTime >= start && tr.DepartureTime < end);
+        }
+
+        var items = await query
+            .OrderByDescending(tr => tr.DepartureTime)
+            .ThenByDescending(tr => tr.Id)
+            .Select(tr => new AdminTripDto
+            {
+                TripId = tr.Id,
+                TripCode = tr.TripCode,
+                RouteName = tr.Route.Origin + " - " + tr.Route.Destination,
+                DepartureTime = tr.DepartureTime,
+                VehiclePlate = tr.Vehicle.LicensePlate,
+                DriverName = tr.Driver.FullName,
+                AssistantName = tr.Assistant != null ? tr.Assistant.FullName : null,
+                Price = tr.Price,
+                BookedSeats = tr.TripSeats.Count(s => s.Status != SeatStatuses.Available),
+                TotalSeats = tr.TripSeats.Count,
+                Status = tr.Status
+            })
+            .ToListAsync(ct);
+
+        var paged = new PagedResult<AdminTripDto>
+        {
+            Items = items,
+            Page = 1,
+            PageSize = items.Count,
+            TotalItems = items.Count
+        };
+
+        return Ok(ApiResponse<PagedResult<AdminTripDto>>.Ok(paged, "Thành công"));
+    }
+
+    // 26. GET /api/admin/trips/form-options
+    [HttpGet("form-options")]
+    [Authorize(Roles = UserRoles.Admin)] // Support chỉ được xem chuyến & sơ đồ ghế
+    public async Task<IActionResult> GetFormOptions([FromQuery] int? tripId, CancellationToken ct)
+    {
+        // Khi sửa chuyến: luôn kèm tuyến/xe/tài xế/phụ xe hiện tại của chuyến dù chúng đã ngừng hoạt động,
+        // bảo trì hay bị khóa; nếu không, combobox không chọn được giá trị cũ và lặng lẽ đổi sang mục đầu tiên.
+        var current = tripId is > 0
+            ? await _db.Trips.AsNoTracking()
+                .Where(tr => tr.Id == tripId.Value)
+                .Select(tr => new { tr.RouteId, tr.VehicleId, tr.DriverId, tr.AssistantId })
+                .FirstOrDefaultAsync(ct)
+            : null;
+        int keepRouteId = current?.RouteId ?? 0;
+        int keepVehicleId = current?.VehicleId ?? 0;
+        int keepDriverId = current?.DriverId ?? 0;
+        int keepAssistantId = current?.AssistantId ?? 0;
+
+        var routes = await _db.Routes
+            .AsNoTracking()
+            .Where(r => r.Status == RouteStatuses.Active || r.Id == keepRouteId)
+            .OrderBy(r => r.Origin)
+            .ThenBy(r => r.Destination)
+            .Select(r => new OptionItemDto
+            {
+                Id = r.Id,
+                Name = r.Origin + " - " + r.Destination
+            })
+            .ToListAsync(ct);
+
+        // Xe "Bảo trì" theo lịch (còn lịch chưa kết thúc) vẫn hiện để xếp chuyến SAU đợt bảo trì;
+        // trùng ngày bảo trì sẽ bị CheckScheduleConflictAsync chặn. Xe bảo trì đặt tay (không lịch) thì ẩn.
+        var today = DateTime.Today;
+        var vehicles = await _db.Vehicles
+            .AsNoTracking()
+            .Where(v => v.Status == VehicleStatuses.Active
+                        || (v.Status == VehicleStatuses.Maintenance
+                            && _db.MaintenanceSchedules.Any(m => m.VehicleId == v.Id && m.EndDate >= today))
+                        || v.Id == keepVehicleId)
+            .OrderBy(v => v.LicensePlate)
+            .Select(v => new VehicleOptionDto
+            {
+                Id = v.Id,
+                LicensePlate = v.LicensePlate
+            })
+            .ToListAsync(ct);
+
+        var staffUsers = await _db.Users
+            .AsNoTracking()
+            .Where(u => u.Role == UserRoles.Staff
+                        && (u.Status == AccountStatuses.Active || u.Id == keepDriverId || u.Id == keepAssistantId))
+            .OrderBy(u => u.FullName)
+            .Select(u => new StaffOptionDto
+            {
+                Id = u.Id,
+                FullName = u.FullName
+            })
+            .ToListAsync(ct);
+
+        var data = new TripFormOptionsDto
+        {
+            Routes = routes,
+            Vehicles = vehicles,
+            Drivers = staffUsers,
+            Assistants = staffUsers
+        };
+
+        return Ok(ApiResponse<TripFormOptionsDto>.Ok(data, "Thành công"));
+    }
+
+    // 27. POST /api/admin/trips
+    [HttpPost]
+    [Authorize(Roles = UserRoles.Admin)] // Support chỉ được xem chuyến & sơ đồ ghế
+    public async Task<IActionResult> CreateTrip([FromBody] CreateTripRequest request, CancellationToken ct)
+    {
+        if (request.RouteId <= 0 ||
+            request.VehicleId <= 0 ||
+            request.DriverId <= 0 ||
+            request.DepartureTime == default ||
+            request.Price <= 0 ||
+            request.Surcharge < 0 ||
+            (request.AssistantId.HasValue && request.AssistantId.Value <= 0))
+        {
+            return BadRequest(ApiResponse.Fail("Dữ liệu gửi lên thiếu hoặc sai định dạng"));
+        }
+
+        if (request.AssistantId.HasValue && request.AssistantId.Value == request.DriverId)
+            return BadRequest(ApiResponse.Fail("Tài xế và phụ xe không thể là cùng một người"));
+
+        if (request.DepartureTime <= DateTime.Now)
+            return BadRequest(ApiResponse.Fail("Giờ khởi hành phải ở tương lai"));
+
+        var (errorResult, route, vehicle) = await ValidateTripResourcesAsync(
+            null, request, isCancelledTarget: false, ct);
+        if (errorResult != null || route == null || vehicle == null)
+            return errorResult!;
+
+        int durationMinutes = route.DurationMinutes is > 0 ? route.DurationMinutes.Value : 180;
+        var estimatedArrival = request.DepartureTime.AddMinutes(durationMinutes);
+
+        var conflictError = await CheckScheduleConflictAsync(
+            null, request.VehicleId, request.DriverId, request.AssistantId,
+            request.DepartureTime, estimatedArrival, ct);
+        if (conflictError != null)
+            return conflictError;
+
+        string tripCode = await GenerateNextTripCodeAsync(ct);
+
+        await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+
+        var trip = new Trip
+        {
+            TripCode = tripCode,
+            RouteId = route.Id,
+            VehicleId = vehicle.Id,
+            DriverId = request.DriverId,
+            AssistantId = request.AssistantId,
+            DepartureTime = request.DepartureTime,
+            EstimatedArrival = estimatedArrival,
+            Price = request.Price,
+            Surcharge = request.Surcharge,
+            Status = TripStatuses.Upcoming,
+            CreatedAt = DateTime.Now
+        };
+
+        _db.Trips.Add(trip);
+        await _db.SaveChangesAsync(ct);
+
+        var seats = DbSeeder.GenerateSeatsForTrip(trip.Id, vehicle.VehicleType.SeatCount);
+        _db.TripSeats.AddRange(seats);
+        await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+
+        var data = new CreateTripResponseData
+        {
+            TripId = trip.Id,
+            TripCode = trip.TripCode
+        };
+
+        return StatusCode(StatusCodes.Status201Created, ApiResponse<CreateTripResponseData>.Ok(data, "Thêm chuyến thành công"));
+    }
+
+    // 28. GET /api/admin/trips/{tripId}
+    [HttpGet("{tripId:int}")]
+    [Authorize(Roles = UserRoles.Admin)] // Support chỉ được xem chuyến & sơ đồ ghế
+    public async Task<IActionResult> GetTripDetail(int tripId, CancellationToken ct)
+    {
+        var trip = await _db.Trips
+            .AsNoTracking()
+            .Where(tr => tr.Id == tripId)
+            .Select(tr => new AdminTripDetailDto
+            {
+                TripId = tr.Id,
+                TripCode = tr.TripCode,
+                RouteId = tr.RouteId,
+                DepartureTime = tr.DepartureTime,
+                VehicleId = tr.VehicleId,
+                DriverId = tr.DriverId,
+                AssistantId = tr.AssistantId,
+                Price = tr.Price,
+                Surcharge = tr.Surcharge,
+                Status = tr.Status
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (trip == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy chuyến xe"));
+
+        return Ok(ApiResponse<AdminTripDetailDto>.Ok(trip, "Thành công"));
+    }
+
+    // 29. PUT /api/admin/trips/{tripId}
+    [HttpPut("{tripId:int}")]
+    [Authorize(Roles = UserRoles.Admin)] // Support chỉ được xem chuyến & sơ đồ ghế
+    public async Task<IActionResult> UpdateTrip(int tripId, [FromBody] UpdateTripRequest request, CancellationToken ct)
+    {
+        if (request.RouteId <= 0 ||
+            request.VehicleId <= 0 ||
+            request.DriverId <= 0 ||
+            request.DepartureTime == default ||
+            request.Price <= 0 ||
+            request.Surcharge < 0 ||
+            string.IsNullOrWhiteSpace(request.Status) ||
+            (request.AssistantId.HasValue && request.AssistantId.Value <= 0))
+        {
+            return BadRequest(ApiResponse.Fail("Dữ liệu gửi lên thiếu hoặc sai định dạng"));
+        }
+
+        string targetStatus = request.Status.Trim();
+        if (!ValidTripStatuses.Contains(targetStatus))
+            return BadRequest(ApiResponse.Fail("Trạng thái chuyến xe không hợp lệ"));
+
+        if (request.AssistantId.HasValue && request.AssistantId.Value == request.DriverId)
+            return BadRequest(ApiResponse.Fail("Tài xế và phụ xe không thể là cùng một người"));
+
+        var trip = await _db.Trips.FirstOrDefaultAsync(tr => tr.Id == tripId, ct);
+        if (trip == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy chuyến xe"));
+
+        bool isCancelledTarget = targetStatus == TripStatuses.Cancelled;
+
+        // Chuyến đang chạy hoặc đã chạy xong thì vé đã được sử dụng: hủy lúc này sẽ hủy luôn vé/đơn
+        // và làm mất doanh thu đã ghi nhận, nên không cho phép.
+        if (isCancelledTarget
+            && (trip.Status == TripStatuses.Running || trip.Status == TripStatuses.Completed))
+        {
+            return Conflict(ApiResponse.Fail($"Không thể hủy chuyến xe đang ở trạng thái \"{trip.Status}\""));
+        }
+
+        if (trip.Status == TripStatuses.Completed && targetStatus != TripStatuses.Completed)
+        {
+            return Conflict(ApiResponse.Fail("Chuyến xe đã hoàn thành, không thể chuyển lại trạng thái trước đó"));
+        }
+
+        var (errorResult, route, vehicle) = await ValidateTripResourcesAsync(
+            trip, request, isCancelledTarget, ct);
+        if (errorResult != null || route == null || vehicle == null)
+            return errorResult!;
+
+        bool vehicleChanged = trip.VehicleId != vehicle.Id;
+        bool routeChanged = trip.RouteId != route.Id;
+        if (vehicleChanged || routeChanged)
+        {
+            bool hasAnyTickets = await _db.Tickets.AnyAsync(tk => tk.TripId == trip.Id, ct);
+            if (hasAnyTickets && vehicleChanged)
+                return Conflict(ApiResponse.Fail("Không thể thay đổi xe khi chuyến đã phát sinh vé gắn với sơ đồ ghế"));
+            // Vé đã bán gắn với điểm đón/trả của tuyến cũ, đổi tuyến sẽ làm vé sai điểm đón/trả.
+            if (hasAnyTickets && routeChanged)
+                return Conflict(ApiResponse.Fail("Không thể thay đổi tuyến khi chuyến đã phát sinh vé"));
+        }
+
+        // Không cho dời một chuyến đang mở bán về thời điểm đã qua, hoặc khôi phục chuyến cũ ở quá khứ về "Sắp khởi hành".
+        if (targetStatus == TripStatuses.Upcoming
+            && (request.DepartureTime != trip.DepartureTime || trip.Status != TripStatuses.Upcoming)
+            && request.DepartureTime <= DateTime.Now)
+        {
+            return BadRequest(ApiResponse.Fail("Giờ khởi hành mới phải ở tương lai"));
+        }
+
+        int durationMinutes = route.DurationMinutes is > 0 ? route.DurationMinutes.Value : 180;
+        var estimatedArrival = request.DepartureTime.AddMinutes(durationMinutes);
+
+        if (!isCancelledTarget)
+        {
+            var conflictError = await CheckScheduleConflictAsync(
+                trip.Id, request.VehicleId, request.DriverId, request.AssistantId,
+                request.DepartureTime, estimatedArrival, ct);
+            if (conflictError != null)
+                return conflictError;
+        }
+
+        DateTime oldDeparture = trip.DepartureTime;
+        string oldStatus = trip.Status;
+
+        trip.RouteId = route.Id;
+        trip.VehicleId = vehicle.Id;
+        trip.DriverId = request.DriverId;
+        trip.AssistantId = request.AssistantId;
+        trip.DepartureTime = request.DepartureTime;
+        trip.EstimatedArrival = estimatedArrival;
+        trip.Price = request.Price;
+        trip.Surcharge = request.Surcharge;
+        trip.Status = targetStatus;
+
+        await using var transaction = await _db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+
+        if (routeChanged)
+        {
+            bool hasTicketsOnRoute = await _db.Tickets.AnyAsync(tk => tk.TripId == trip.Id, ct);
+            if (hasTicketsOnRoute)
+            {
+                await transaction.RollbackAsync(ct);
+                return Conflict(ApiResponse.Fail("Không thể thay đổi tuyến khi chuyến đã phát sinh vé"));
+            }
+        }
+
+        if (vehicleChanged)
+        {
+            // Kiểm tra lại trong transaction để không xóa ghế khi vừa phát sinh vé hoặc đang có khách giữ ghế.
+            bool hasTicketsOrHolds = await _db.Tickets.AnyAsync(tk => tk.TripId == trip.Id, ct)
+                                     || await _db.TripSeats.AnyAsync(s => s.TripId == trip.Id && s.Status != SeatStatuses.Available, ct);
+            if (hasTicketsOrHolds)
+            {
+                await transaction.RollbackAsync(ct);
+                return Conflict(ApiResponse.Fail("Không thể thay đổi xe khi chuyến đã có vé hoặc đang có khách giữ ghế"));
+            }
+
+            var oldSeats = await _db.TripSeats.Where(s => s.TripId == trip.Id).ToListAsync(ct);
+            _db.TripSeats.RemoveRange(oldSeats);
+            _db.TripSeats.AddRange(DbSeeder.GenerateSeatsForTrip(trip.Id, vehicle.VehicleType.SeatCount));
+        }
+
+        List<Notification> pendingNotifications = new();
+
+        if (oldStatus != TripStatuses.Cancelled && targetStatus == TripStatuses.Cancelled)
+        {
+            var activeTickets = await _db.Tickets
+                .Where(tk => tk.TripId == trip.Id && tk.Status != TicketStatuses.Cancelled)
+                .ToListAsync(ct);
+
+            int? cancelledById = User.TryGetUserId(out int uid) ? uid : null;
+            string? cancelledByName = cancelledById == null
+                ? null
+                : await _db.Users.AsNoTracking()
+                    .Where(u => u.Id == cancelledById.Value)
+                    .Select(u => u.FullName + " (" + u.Role + ")")
+                    .FirstOrDefaultAsync(ct);
+            var cancelledAt = DateTime.Now;
+
+            foreach (var tk in activeTickets)
+            {
+                tk.Status = TicketStatuses.Cancelled;
+                tk.CancelledAt = cancelledAt;
+                tk.CancelledByUserId = cancelledById;
+                tk.CancelledByName = cancelledByName;
+                tk.CancelReason = $"Chuyến xe {trip.TripCode} bị hủy";
+            }
+
+            // Hủy luôn các đơn hàng của chuyến (một đơn chỉ thuộc một chuyến), để thanh toán MoMo
+            // đến muộn không thể "hồi sinh" vé của chuyến đã hủy.
+            var tripOrders = await _db.Orders
+                .Where(o => o.TripId == trip.Id && o.Status != TicketStatuses.Cancelled)
+                .ToListAsync(ct);
+            foreach (var order in tripOrders)
+            {
+                order.Status = TicketStatuses.Cancelled;
+            }
+
+            var seats = await _db.TripSeats.Where(s => s.TripId == trip.Id).ToListAsync(ct);
+            foreach (var s in seats)
+            {
+                s.Status = SeatStatuses.Available;
+                s.LockedUntil = null;
+                s.HeldByUserId = null;
+            }
+
+            var customerIds = activeTickets
+                .Where(tk => tk.CustomerId.HasValue)
+                .Select(tk => tk.CustomerId!.Value)
+                .Distinct();
+
+            var now = DateTime.Now;
+            foreach (int customerId in customerIds)
+            {
+                pendingNotifications.Add(new Notification
+                {
+                    UserId = customerId,
+                    Type = NotificationTypes.TripCancelled,
+                    Title = "Chuyến xe đã bị hủy",
+                    Content = $"Chuyến xe {trip.TripCode} ({route.Origin} - {route.Destination}) khởi hành lúc {trip.DepartureTime:dd/MM/yyyy HH:mm} đã bị hủy.",
+                    IsRead = false,
+                    CreatedAt = now
+                });
+            }
+        }
+        else if (!isCancelledTarget && oldDeparture != trip.DepartureTime)
+        {
+            var customerIds = await _db.Tickets
+                .AsNoTracking()
+                .Where(tk => tk.TripId == trip.Id && tk.Status != TicketStatuses.Cancelled && tk.CustomerId.HasValue)
+                .Select(tk => tk.CustomerId!.Value)
+                .Distinct()
+                .ToListAsync(ct);
+
+            var now = DateTime.Now;
+            foreach (int customerId in customerIds)
+            {
+                pendingNotifications.Add(new Notification
+                {
+                    UserId = customerId,
+                    Type = NotificationTypes.TripUpdated,
+                    Title = "Thay đổi giờ khởi hành",
+                    Content = $"Chuyến xe {trip.TripCode} ({route.Origin} - {route.Destination}) đã cập nhật giờ khởi hành sang {trip.DepartureTime:dd/MM/yyyy HH:mm}.",
+                    IsRead = false,
+                    CreatedAt = now
+                });
+            }
+        }
+
+        await _db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+        await _seatBroadcaster.SeatsChangedAsync(trip.Id);   // đổi xe / hủy chuyến làm sơ đồ ghế thay đổi
+
+        if (pendingNotifications.Count > 0)
+        {
+            await NotificationHelper.SaveAndPushAsync(_db, _hubContext, pendingNotifications, ct);
+        }
+
+        return Ok(ApiResponse<object>.Ok(new { tripId = trip.Id }, "Cập nhật chuyến thành công"));
+    }
+
+    // 41. GET /api/admin/trips/{tripId}/seats
+    [HttpGet("{tripId:int}/seats")]
+    public async Task<IActionResult> GetTripSeats(int tripId, CancellationToken ct)
+    {
+        var trip = await _db.Trips
+            .AsNoTracking()
+            .Include(tr => tr.Route)
+            .FirstOrDefaultAsync(tr => tr.Id == tripId, ct);
+
+        if (trip == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy chuyến xe"));
+
+        await _seatLockService.ReleaseExpiredLocksAsync(tripId, ct);
+
+        decimal seatPrice = trip.Price + trip.Surcharge;
+        int userId = User.TryGetUserId(out int uid) ? uid : 0;
+        var now = DateTime.Now;
+
+        var seats = await _db.TripSeats
+            .AsNoTracking()
+            .Where(s => s.TripId == tripId)
+            .OrderBy(s => s.SeatCode)
+            .Select(s => new TripSeatDto
+            {
+                SeatId = s.Id,
+                SeatCode = s.SeatCode,
+                Status = s.Status,
+                Price = seatPrice,
+                // Ghế người đang đăng nhập đang giữ (chưa thành đơn): máy của họ hiện "Đang chọn".
+                HeldByMe = userId > 0
+                           && s.Status == SeatStatuses.Pending
+                           && s.HeldByUserId == userId
+                           && s.LockedUntil > now
+                           && !s.Tickets.Any(t => t.Status == TicketStatuses.PendingPayment)
+            })
+            .ToListAsync(ct);
+
+        var points = await _db.RoutePoints
+            .AsNoTracking()
+            .Where(p => p.RouteId == trip.RouteId)
+            .OrderBy(p => p.OrderIndex)
+            .ThenBy(p => p.Id)
+            .Select(p => new RoutePointDto
+            {
+                Id = p.Id,
+                Type = p.Type,
+                Name = p.Name,
+                Address = p.Address
+            })
+            .ToListAsync(ct);
+
+        var data = new AdminTripSeatsResponseData
+        {
+            Trip = new AdminTripHeaderDto
+            {
+                TripId = trip.Id,
+                TripCode = trip.TripCode,
+                RouteName = trip.Route.Origin + " - " + trip.Route.Destination,
+                DepartureTime = trip.DepartureTime
+            },
+            Seats = seats,
+            PickupPoints = points.Where(p => p.Type == RoutePointTypes.Pickup).ToList(),
+            DropoffPoints = points.Where(p => p.Type == RoutePointTypes.Dropoff).ToList()
+        };
+
+        return Ok(ApiResponse<AdminTripSeatsResponseData>.Ok(data, "Thành công"));
+    }
+
+    private async Task<(IActionResult? Error, Entities.Route? Route, Vehicle? Vehicle)> ValidateTripResourcesAsync(
+        Trip? existingTrip,
+        CreateTripRequest request,
+        bool isCancelledTarget,
+        CancellationToken ct)
+    {
+        var route = await _db.Routes.AsNoTracking().FirstOrDefaultAsync(r => r.Id == request.RouteId, ct);
+        if (route == null)
+            return (BadRequest(ApiResponse.Fail("Không tìm thấy tuyến xe")), null, null);
+
+        if (!isCancelledTarget && route.Status != RouteStatuses.Active && (existingTrip == null || existingTrip.RouteId != route.Id))
+            return (Conflict(ApiResponse.Fail("Tuyến xe hiện đã ngừng hoạt động")), null, null);
+
+        var vehicle = await _db.Vehicles
+            .AsNoTracking()
+            .Include(v => v.VehicleType)
+            .FirstOrDefaultAsync(v => v.Id == request.VehicleId, ct);
+        if (vehicle == null)
+            return (BadRequest(ApiResponse.Fail("Không tìm thấy xe")), null, null);
+
+        // Trạng thái xe là trạng thái HÔM NAY, còn chuyến có thể ở tương lai:
+        // - "Ngừng hoạt động": không xếp chuyến.
+        // - "Bảo trì" theo lịch: vẫn xếp được chuyến ngoài đợt bảo trì (trùng ngày bị CheckScheduleConflictAsync chặn).
+        // - "Bảo trì" đặt tay (không có lịch còn hiệu lực): không biết khi nào xong nên không xếp chuyến mới.
+        // Giữ nguyên xe cũ của chuyến đang sửa thì không chặn theo trạng thái.
+        bool keepsSameVehicle = existingTrip != null && existingTrip.VehicleId == vehicle.Id;
+        if (!isCancelledTarget && !keepsSameVehicle)
+        {
+            if (vehicle.Status == VehicleStatuses.Inactive)
+                return (Conflict(ApiResponse.Fail("Xe đã ngừng hoạt động, không thể xếp chuyến")), null, null);
+
+            if (vehicle.Status == VehicleStatuses.Maintenance)
+            {
+                var today = DateTime.Today;
+                bool hasSchedule = await _db.MaintenanceSchedules.AsNoTracking()
+                    .AnyAsync(m => m.VehicleId == vehicle.Id && m.EndDate >= today, ct);
+                if (!hasSchedule)
+                    return (Conflict(ApiResponse.Fail("Xe đang bảo trì không có lịch kết thúc, hãy thêm lịch bảo trì hoặc chuyển xe về hoạt động trước khi xếp chuyến")), null, null);
+            }
+        }
+
+        var driver = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == request.DriverId, ct);
+        if (driver == null || driver.Role != UserRoles.Staff)
+            return (BadRequest(ApiResponse.Fail("Tài xế không tồn tại hoặc không thuộc nhóm nhân viên")), null, null);
+
+        if (!isCancelledTarget && driver.Status != AccountStatuses.Active)
+            return (Conflict(ApiResponse.Fail("Tài khoản tài xế hiện đang bị khóa")), null, null);
+
+        if (request.AssistantId.HasValue)
+        {
+            var assistant = await _db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == request.AssistantId.Value, ct);
+            if (assistant == null || assistant.Role != UserRoles.Staff)
+                return (BadRequest(ApiResponse.Fail("Phụ xe không tồn tại hoặc không thuộc nhóm nhân viên")), null, null);
+
+            if (!isCancelledTarget && assistant.Status != AccountStatuses.Active)
+                return (Conflict(ApiResponse.Fail("Tài khoản phụ xe hiện đang bị khóa")), null, null);
+        }
+
+        return (null, route, vehicle);
+    }
+
+    private async Task<IActionResult?> CheckScheduleConflictAsync(
+        int? excludeTripId,
+        int vehicleId,
+        int driverId,
+        int? assistantId,
+        DateTime departureTime,
+        DateTime estimatedArrival,
+        CancellationToken ct)
+    {
+        var departureDate = departureTime.Date;
+        bool hasMaintenanceConflict = await _db.MaintenanceSchedules
+            .AsNoTracking()
+            .AnyAsync(m => m.VehicleId == vehicleId
+                           && m.StartDate < estimatedArrival
+                           && m.EndDate >= departureDate, ct);
+
+        if (hasMaintenanceConflict)
+            return Conflict(ApiResponse.Fail("Xe đang có lịch bảo trì trùng với thời gian chạy"));
+
+        // Hai chuyến của cùng xe/tài xế/phụ xe phải cách nhau ít nhất ScheduleRules.TurnaroundMinutes
+        // (nghỉ, vệ sinh xe, đón khách): nới khoảng thời gian của chuyến mới ra hai đầu rồi xét chồng lấn.
+        var windowStart = departureTime.AddMinutes(-ScheduleRules.TurnaroundMinutes);
+        var windowEnd = estimatedArrival.AddMinutes(ScheduleRules.TurnaroundMinutes);
+
+        var overlappingTrips = await _db.Trips
+            .AsNoTracking()
+            .Where(tr => tr.Status != TripStatuses.Cancelled
+                         && (!excludeTripId.HasValue || tr.Id != excludeTripId.Value)
+                         && tr.DepartureTime < windowEnd
+                         && tr.EstimatedArrival > windowStart)
+            .Select(tr => new { tr.TripCode, tr.VehicleId, tr.DriverId, tr.AssistantId, tr.DepartureTime, tr.EstimatedArrival })
+            .ToListAsync(ct);
+
+        string Describe(DateTime dep, DateTime arr) =>
+            $"({dep:dd/MM HH:mm} - {arr:dd/MM HH:mm}); hai chuyến phải cách nhau ít nhất {ScheduleRules.TurnaroundMinutes} phút";
+
+        var vehicleConflict = overlappingTrips.FirstOrDefault(t => t.VehicleId == vehicleId);
+        if (vehicleConflict != null)
+            return Conflict(ApiResponse.Fail($"Xe bị trùng lịch với chuyến {vehicleConflict.TripCode} {Describe(vehicleConflict.DepartureTime, vehicleConflict.EstimatedArrival)}"));
+
+        var driverConflict = overlappingTrips.FirstOrDefault(t => t.DriverId == driverId || t.AssistantId == driverId);
+        if (driverConflict != null)
+            return Conflict(ApiResponse.Fail($"Tài xế bị trùng lịch với chuyến {driverConflict.TripCode} {Describe(driverConflict.DepartureTime, driverConflict.EstimatedArrival)}"));
+
+        if (assistantId.HasValue)
+        {
+            var assistantConflict = overlappingTrips.FirstOrDefault(
+                t => t.DriverId == assistantId.Value || t.AssistantId == assistantId.Value);
+            if (assistantConflict != null)
+                return Conflict(ApiResponse.Fail($"Phụ xe bị trùng lịch với chuyến {assistantConflict.TripCode} {Describe(assistantConflict.DepartureTime, assistantConflict.EstimatedArrival)}"));
+        }
+
+        return null;
+    }
+
+    private async Task<string> GenerateNextTripCodeAsync(CancellationToken ct)
+    {
+        int nextSeq = (await _db.Trips.MaxAsync(tr => (int?)tr.Id, ct) ?? 0) + 1;
+        string code = $"CH{nextSeq:D4}";
+        while (await _db.Trips.AnyAsync(tr => tr.TripCode == code, ct))
+        {
+            nextSeq++;
+            code = $"CH{nextSeq:D4}";
+        }
+        return code;
+    }
+}
+
+
+=== FILE: AdminVehiclesController.cs ===
+using System.Globalization;
+using BusBooking.Server.Data;
+using BusBooking.Server.Entities;
+using BusBooking.Server.Helpers;
+using BusBooking.Shared.DTOs;
+using BusBooking.Shared.Enums;
+using BusBooking.Shared.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+
+namespace BusBooking.Server.Controllers.Admin;
+
+[ApiController]
+[Route("api/admin")]
+[Authorize(Roles = $"{UserRoles.Admin},{UserRoles.Staff}")]
+public class AdminVehiclesController : ControllerBase
+{
+    private static readonly HashSet<string> ValidVehicleStatuses = new(StringComparer.Ordinal)
+    {
+        VehicleStatuses.Active,
+        VehicleStatuses.Maintenance,
+        VehicleStatuses.Inactive
+    };
+
+    private readonly BusBookingDbContext _db;
+
+    public AdminVehiclesController(BusBookingDbContext db)
+    {
+        _db = db;
+    }
+
+    // 34. GET /api/admin/vehicles
+    [HttpGet("vehicles")]
+    public async Task<IActionResult> GetVehicles(
+        [FromQuery] string? licensePlate,
+        [FromQuery] string? status,
+        CancellationToken ct = default)
+    {
+        var query = _db.Vehicles.AsNoTracking().AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(licensePlate))
+        {
+            string plateFilter = licensePlate.Trim();
+            query = query.Where(v => v.LicensePlate.Contains(plateFilter));
+        }
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            string statusFilter = status.Trim();
+            query = query.Where(v => v.Status == statusFilter);
+        }
+
+        int totalItems = await query.CountAsync(ct);
+
+        var items = await query
+            .OrderBy(v => v.LicensePlate)
+            .Select(v => new AdminVehicleDto
+            {
+                VehicleId = v.Id,
+                LicensePlate = v.LicensePlate,
+                VehicleTypeId = v.VehicleTypeId,
+                VehicleType = v.VehicleType.Name,
+                Status = v.Status
+            })
+            .ToListAsync(ct);
+
+        var paged = new PagedResult<AdminVehicleDto>
+        {
+            Items = items,
+            Page = 1,
+            PageSize = items.Count,
+            TotalItems = items.Count
+        };
+
+        return Ok(ApiResponse<PagedResult<AdminVehicleDto>>.Ok(paged, "Thành công"));
+    }
+
+    // 35. GET /api/admin/maintenance
+    [HttpGet("maintenance")]
+    public async Task<IActionResult> GetMaintenanceOverview(CancellationToken ct)
+    {
+        var vehicles = await _db.Vehicles
+            .AsNoTracking()
+            .OrderBy(v => v.LicensePlate)
+            .Select(v => new AdminVehicleDto
+            {
+                VehicleId = v.Id,
+                LicensePlate = v.LicensePlate,
+                VehicleTypeId = v.VehicleTypeId,
+                VehicleType = v.VehicleType.Name,
+                Status = v.Status
+            })
+            .ToListAsync(ct);
+
+        var schedules = await _db.MaintenanceSchedules
+            .AsNoTracking()
+            .OrderByDescending(m => m.StartDate)
+            .ThenByDescending(m => m.Id)
+            .Select(m => new MaintenanceScheduleDto
+            {
+                Id = m.Id,
+                VehicleId = m.VehicleId,
+                LicensePlate = m.Vehicle.LicensePlate,
+                StartDate = m.StartDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                EndDate = m.EndDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                Note = m.Note
+            })
+            .ToListAsync(ct);
+
+        var data = new MaintenanceOverviewDto
+        {
+            Vehicles = vehicles,
+            Schedules = schedules
+        };
+
+        return Ok(ApiResponse<MaintenanceOverviewDto>.Ok(data, "Thành công"));
+    }
+
+    // 36. GET /api/admin/vehicle-types
+    [HttpGet("vehicle-types")]
+    public async Task<IActionResult> GetVehicleTypes(CancellationToken ct)
+    {
+        var types = await _db.VehicleTypes
+            .AsNoTracking()
+            .OrderBy(vt => vt.SeatCount)
+            .Select(vt => new VehicleTypeDto
+            {
+                Id = vt.Id,
+                Name = vt.Name,
+                SeatCount = vt.SeatCount
+            })
+            .ToListAsync(ct);
+
+        return Ok(ApiResponse<List<VehicleTypeDto>>.Ok(types, "Thành công"));
+    }
+
+    // 37. POST /api/admin/vehicles
+    [HttpPost("vehicles")]
+    public async Task<IActionResult> CreateVehicle([FromBody] CreateVehicleRequest request, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.LicensePlate) || request.VehicleTypeId <= 0)
+            return BadRequest(ApiResponse.Fail("Dữ liệu gửi lên thiếu hoặc sai định dạng"));
+
+        string plate = request.LicensePlate.Trim().ToUpperInvariant();
+
+        bool typeExists = await _db.VehicleTypes.AsNoTracking().AnyAsync(vt => vt.Id == request.VehicleTypeId, ct);
+        if (!typeExists)
+            return BadRequest(ApiResponse.Fail("Loại xe không tồn tại"));
+
+        bool plateExists = await _db.Vehicles.AsNoTracking().AnyAsync(v => v.LicensePlate.ToUpper() == plate, ct);
+        if (plateExists)
+            return Conflict(ApiResponse.Fail("Biển số xe đã tồn tại"));
+
+        var vehicle = new Vehicle
+        {
+            LicensePlate = plate,
+            VehicleTypeId = request.VehicleTypeId,
+            Status = VehicleStatuses.Active,
+            CreatedAt = DateTime.Now
+        };
+
+        _db.Vehicles.Add(vehicle);
+        await _db.SaveChangesAsync(ct);
+
+        return StatusCode(
+            StatusCodes.Status201Created,
+            ApiResponse<object>.Ok(new { vehicleId = vehicle.Id }, "Thêm xe thành công"));
+    }
+
+    // 38. GET /api/admin/vehicles/{vehicleId}
+    [HttpGet("vehicles/{vehicleId:int}")]
+    public async Task<IActionResult> GetVehicleDetail(int vehicleId, CancellationToken ct)
+    {
+        var vehicle = await _db.Vehicles
+            .AsNoTracking()
+            .Where(v => v.Id == vehicleId)
+            .Select(v => new AdminVehicleDto
+            {
+                VehicleId = v.Id,
+                LicensePlate = v.LicensePlate,
+                VehicleTypeId = v.VehicleTypeId,
+                VehicleType = v.VehicleType.Name,
+                Status = v.Status
+            })
+            .FirstOrDefaultAsync(ct);
+
+        if (vehicle == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy xe"));
+
+        return Ok(ApiResponse<AdminVehicleDto>.Ok(vehicle, "Thành công"));
+    }
+
+    // 39. PUT /api/admin/vehicles/{vehicleId}
+    [HttpPut("vehicles/{vehicleId:int}")]
+    public async Task<IActionResult> UpdateVehicle(int vehicleId, [FromBody] UpdateVehicleRequest request, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.LicensePlate) || request.VehicleTypeId <= 0)
+            return BadRequest(ApiResponse.Fail("Dữ liệu gửi lên thiếu hoặc sai định dạng"));
+
+        string? targetStatus = null;
+        if (!string.IsNullOrWhiteSpace(request.Status))
+        {
+            targetStatus = request.Status.Trim();
+            if (!ValidVehicleStatuses.Contains(targetStatus))
+                return BadRequest(ApiResponse.Fail("Trạng thái xe không hợp lệ"));
+        }
+
+        var vehicle = await _db.Vehicles.FirstOrDefaultAsync(v => v.Id == vehicleId, ct);
+        if (vehicle == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy xe"));
+
+        bool typeExists = await _db.VehicleTypes.AsNoTracking().AnyAsync(vt => vt.Id == request.VehicleTypeId, ct);
+        if (!typeExists)
+            return BadRequest(ApiResponse.Fail("Loại xe không tồn tại"));
+
+        string plate = request.LicensePlate.Trim().ToUpperInvariant();
+        bool duplicatePlate = await _db.Vehicles
+            .AsNoTracking()
+            .AnyAsync(v => v.Id != vehicleId && v.LicensePlate.ToUpper() == plate, ct);
+
+        if (duplicatePlate)
+            return Conflict(ApiResponse.Fail("Biển số xe đã tồn tại"));
+
+        if (vehicle.VehicleTypeId != request.VehicleTypeId)
+        {
+            bool hasScheduledTrips = await _db.Trips.AnyAsync(
+                tr => tr.VehicleId == vehicleId && (tr.Status == TripStatuses.Upcoming || tr.Status == TripStatuses.Running), ct);
+            if (hasScheduledTrips)
+                return Conflict(ApiResponse.Fail("Không thể đổi loại xe khi xe đang được gán cho chuyến sắp khởi hành hoặc đang chạy"));
+        }
+
+        // Xe đang trong lịch bảo trì (lịch phủ hôm nay) chỉ được về "Hoạt động" khi bảo trì xong:
+        // muốn cho xe chạy sớm hơn thì phải sửa ngày kết thúc hoặc xóa lịch bảo trì trước.
+        if (targetStatus == VehicleStatuses.Active && vehicle.Status != VehicleStatuses.Active)
+        {
+            var today = DateTime.Today;
+            var activeSchedule = await _db.MaintenanceSchedules
+                .AsNoTracking()
+                .Where(m => m.VehicleId == vehicleId && m.StartDate <= today && m.EndDate >= today)
+                .Select(m => new { m.EndDate })
+                .FirstOrDefaultAsync(ct);
+            if (activeSchedule != null)
+            {
+                return Conflict(ApiResponse.Fail(
+                    $"Xe đang bảo trì đến hết ngày {activeSchedule.EndDate:dd/MM/yyyy}, chỉ chuyển sang \"{VehicleStatuses.Active}\" khi bảo trì xong. " +
+                    "Nếu xe đã sửa xong sớm, hãy sửa ngày kết thúc hoặc xóa lịch bảo trì."));
+            }
+        }
+
+        // Đặt tay "Ngừng hoạt động" hoặc "Bảo trì" (không thời hạn) khi xe còn chuyến sắp chạy/đang chạy
+        // sẽ để các chuyến đó tiếp tục bán vé trên một xe không chạy được: bắt đổi xe hoặc hủy chuyến trước.
+        // (Bảo trì có thời hạn thì dùng "Thêm lịch bảo trì", nơi đã kiểm tra trùng chuyến theo ngày.)
+        if (targetStatus is VehicleStatuses.Inactive or VehicleStatuses.Maintenance && targetStatus != vehicle.Status)
+        {
+            var assignedTrip = await _db.Trips
+                .AsNoTracking()
+                .Where(tr => tr.VehicleId == vehicleId
+                             && (tr.Status == TripStatuses.Upcoming || tr.Status == TripStatuses.Running))
+                .OrderBy(tr => tr.DepartureTime)
+                .Select(tr => new { tr.TripCode, tr.DepartureTime })
+                .FirstOrDefaultAsync(ct);
+            if (assignedTrip != null)
+            {
+                return Conflict(ApiResponse.Fail(
+                    $"Xe đang được xếp chạy chuyến {assignedTrip.TripCode} lúc {assignedTrip.DepartureTime:dd/MM/yyyy HH:mm}. " +
+                    $"Hãy đổi xe hoặc hủy các chuyến của xe trước khi chuyển sang \"{targetStatus}\"."));
+            }
+        }
+
+        vehicle.LicensePlate = plate;
+        vehicle.VehicleTypeId = request.VehicleTypeId;
+        if (targetStatus != null)
+        {
+            vehicle.Status = targetStatus;
+            // Khi đặt tay sang "Bảo trì", xóa lịch cũ đã hoàn thành để job nền không tự bật lại "Hoạt động".
+            if (targetStatus == VehicleStatuses.Maintenance)
+            {
+                var today = DateTime.Today;
+                var completedSchedules = await _db.MaintenanceSchedules
+                    .Where(m => m.VehicleId == vehicleId && m.EndDate < today)
+                    .ToListAsync(ct);
+                if (completedSchedules.Count > 0)
+                    _db.MaintenanceSchedules.RemoveRange(completedSchedules);
+            }
+        }
+
+        await _db.SaveChangesAsync(ct);
+
+        return Ok(ApiResponse<object>.Ok(new { vehicleId = vehicle.Id }, "Cập nhật xe thành công"));
+    }
+
+    // 40. POST /api/admin/maintenance
+    [HttpPost("maintenance")]
+    public async Task<IActionResult> CreateMaintenance([FromBody] CreateMaintenanceRequest request, CancellationToken ct)
+    {
+        var (error, vehicle, startDate, endDate) = await ValidateMaintenanceAsync(request, excludeScheduleId: null, ct);
+        if (error != null)
+            return error;
+
+        // Mỗi xe chỉ có MỘT dòng lịch bảo trì.
+        // - Lịch cũ chưa xong: không thêm, admin phải sửa lịch đó.
+        // - Lịch cũ đã xong: ghi đè lên chính dòng đó bằng đợt bảo trì mới.
+        string? note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
+        var existing = await _db.MaintenanceSchedules
+            .Where(m => m.VehicleId == vehicle!.Id)
+            .OrderByDescending(m => m.EndDate)
+            .FirstOrDefaultAsync(ct);
+
+        if (existing != null)
+        {
+            if (existing.EndDate.Date >= DateTime.Today)
+            {
+                return Conflict(ApiResponse.Fail(
+                    $"Xe {vehicle!.LicensePlate} đã có lịch bảo trì {existing.StartDate:dd/MM/yyyy} - {existing.EndDate:dd/MM/yyyy} chưa hoàn thành. " +
+                    "Mỗi xe chỉ có một lịch bảo trì, hãy chọn lịch đó và bấm \"Sửa lịch\"."));
+            }
+
+            existing.StartDate = startDate;
+            existing.EndDate = endDate;
+            existing.Note = note;
+            existing.CreatedAt = DateTime.Now;
+            MarkMaintenanceIfCoversToday(vehicle!, CoversToday(startDate, endDate));
+            await _db.SaveChangesAsync(ct);
+            return Ok(ApiResponse<object>.Ok(new { id = existing.Id },
+                "Đã lên lịch bảo trì mới (thay cho lịch cũ đã hoàn thành của xe này)"));
+        }
+
+        var schedule = new MaintenanceSchedule
+        {
+            VehicleId = vehicle!.Id,
+            StartDate = startDate,
+            EndDate = endDate,
+            Note = note,
+            CreatedAt = DateTime.Now
+        };
+
+        _db.MaintenanceSchedules.Add(schedule);
+        MarkMaintenanceIfCoversToday(vehicle, CoversToday(startDate, endDate));
+
+        await _db.SaveChangesAsync(ct);
+
+        return StatusCode(
+            StatusCodes.Status201Created,
+            ApiResponse<object>.Ok(new { id = schedule.Id }, "Thêm lịch bảo trì thành công"));
+    }
+
+    // PUT /api/admin/maintenance/{id}
+    [HttpPut("maintenance/{id:int}")]
+    public async Task<IActionResult> UpdateMaintenance(int id, [FromBody] CreateMaintenanceRequest request, CancellationToken ct)
+    {
+        var schedule = await _db.MaintenanceSchedules.FirstOrDefaultAsync(m => m.Id == id, ct);
+        if (schedule == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy lịch bảo trì"));
+
+        var (error, vehicle, startDate, endDate) = await ValidateMaintenanceAsync(request, excludeScheduleId: id, ct);
+        if (error != null)
+            return error;
+
+        // Mỗi xe một dòng: không cho chuyển lịch sang xe đã có lịch bảo trì khác.
+        bool targetHasOther = await _db.MaintenanceSchedules.AnyAsync(m => m.VehicleId == vehicle!.Id && m.Id != id, ct);
+        if (targetHasOther)
+            return Conflict(ApiResponse.Fail($"Xe {vehicle!.LicensePlate} đã có lịch bảo trì riêng, mỗi xe chỉ có một lịch bảo trì."));
+
+        // Đổi sang xe khác: xe cũ có thể phải trả về "Hoạt động" nếu lịch này là lý do nó đang bảo trì.
+        bool oldCoveredToday = CoversToday(schedule.StartDate, schedule.EndDate);
+        if (schedule.VehicleId != vehicle!.Id)
+        {
+            var oldVehicle = await _db.Vehicles.FirstOrDefaultAsync(v => v.Id == schedule.VehicleId, ct);
+            if (oldVehicle != null)
+                await SyncVehicleAfterRemovalAsync(oldVehicle, id, oldCoveredToday, ct);
+            oldCoveredToday = false;
+        }
+
+        schedule.VehicleId = vehicle.Id;
+        schedule.StartDate = startDate;
+        schedule.EndDate = endDate;
+        schedule.Note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
+
+        bool nowCovers = CoversToday(startDate, endDate);
+        if (nowCovers)
+            MarkMaintenanceIfCoversToday(vehicle, true);
+        else
+            await SyncVehicleAfterRemovalAsync(vehicle, id, oldCoveredToday, ct);
+
+        await _db.SaveChangesAsync(ct);
+        return Ok(ApiResponse<object>.Ok(new { id = schedule.Id }, "Cập nhật lịch bảo trì thành công"));
+    }
+
+    // DELETE /api/admin/maintenance/{id}
+    [HttpDelete("maintenance/{id:int}")]
+    public async Task<IActionResult> DeleteMaintenance(int id, CancellationToken ct)
+    {
+        var schedule = await _db.MaintenanceSchedules.FirstOrDefaultAsync(m => m.Id == id, ct);
+        if (schedule == null)
+            return NotFound(ApiResponse.Fail("Không tìm thấy lịch bảo trì"));
+
+        var vehicle = await _db.Vehicles.FirstOrDefaultAsync(v => v.Id == schedule.VehicleId, ct);
+        if (vehicle != null)
+            await SyncVehicleAfterRemovalAsync(vehicle, id, CoversToday(schedule.StartDate, schedule.EndDate), ct);
+
+        _db.MaintenanceSchedules.Remove(schedule);
+        await _db.SaveChangesAsync(ct);
+        return Ok(ApiResponse.Ok(null, "Đã xóa lịch bảo trì"));
+    }
+
+    /// <summary>
+    /// Kiểm tra dữ liệu lịch bảo trì dùng chung cho thêm và sửa: ngày hợp lệ, xe tồn tại,
+    /// không trùng chuyến đang bán vé của xe. Quy tắc "mỗi xe một dòng" do Create/Update tự xử lý.
+    /// </summary>
+    private async Task<(IActionResult? Error, Vehicle? Vehicle, DateTime Start, DateTime End)> ValidateMaintenanceAsync(
+        CreateMaintenanceRequest request, int? excludeScheduleId, CancellationToken ct)
+    {
+        if (request.VehicleId <= 0 ||
+            string.IsNullOrWhiteSpace(request.StartDate) ||
+            string.IsNullOrWhiteSpace(request.EndDate))
+        {
+            return (BadRequest(ApiResponse.Fail("Dữ liệu gửi lên thiếu hoặc sai định dạng")), null, default, default);
+        }
+
+        if (!InputParseHelper.TryParseDate(request.StartDate, allowGeneralFallback: true, out var startDate) ||
+            !InputParseHelper.TryParseDate(request.EndDate, allowGeneralFallback: true, out var endDate) ||
+            endDate < startDate)
+        {
+            return (BadRequest(ApiResponse.Fail("Ngày bắt đầu hoặc ngày kết thúc bảo trì không hợp lệ (yyyy-MM-dd)")), null, default, default);
+        }
+        startDate = startDate.Date;
+        endDate = endDate.Date;
+
+        var vehicle = await _db.Vehicles.FirstOrDefaultAsync(v => v.Id == request.VehicleId, ct);
+        if (vehicle == null)
+            return (NotFound(ApiResponse.Fail("Không tìm thấy xe")), null, default, default);
+
+        // Không cho đặt lịch bảo trì trùng ngày xe đã được xếp chạy chuyến (chuyến vẫn đang bán vé).
+        var maintenanceEndExclusive = endDate.AddDays(1);
+        var conflictTrip = await _db.Trips
+            .AsNoTracking()
+            .Where(t => t.VehicleId == vehicle.Id
+                        && (t.Status == TripStatuses.Upcoming || t.Status == TripStatuses.Running)
+                        && t.DepartureTime < maintenanceEndExclusive
+                        && t.EstimatedArrival >= startDate)
+            .OrderBy(t => t.DepartureTime)
+            .Select(t => new { t.TripCode, t.DepartureTime })
+            .FirstOrDefaultAsync(ct);
+        if (conflictTrip != null)
+        {
+            return (Conflict(ApiResponse.Fail(
+                $"Xe đã được xếp chạy chuyến {conflictTrip.TripCode} lúc {conflictTrip.DepartureTime:dd/MM/yyyy HH:mm}, hãy đổi xe hoặc hủy chuyến trước khi bảo trì")),
+                null, default, default);
+        }
+
+        return (null, vehicle, startDate, endDate);
+    }
+
+    private static bool CoversToday(DateTime start, DateTime end)
+    {
+        var today = DateTime.Today;
+        return start.Date <= today && end.Date >= today;
+    }
+
+    /// <summary>Lịch phủ hôm nay thì xe đang "Hoạt động" chuyển sang "Bảo trì".</summary>
+    private static void MarkMaintenanceIfCoversToday(Vehicle vehicle, bool coversToday)
+    {
+        if (coversToday && vehicle.Status == VehicleStatuses.Active)
+            vehicle.Status = VehicleStatuses.Maintenance;
+    }
+
+    /// <summary>
+    /// Lịch bảo trì đang phủ hôm nay bị xóa/dời đi: nếu xe không còn lịch nào khác phủ hôm nay
+    /// thì trả xe về "Hoạt động". Xe bảo trì đặt tay (lịch không phủ hôm nay) giữ nguyên.
+    /// </summary>
+    private async Task SyncVehicleAfterRemovalAsync(Vehicle vehicle, int scheduleId, bool wasCoveringToday, CancellationToken ct)
+    {
+        if (!wasCoveringToday || vehicle.Status != VehicleStatuses.Maintenance)
+            return;
+
+        var today = DateTime.Today;
+        bool otherCovers = await _db.MaintenanceSchedules.AnyAsync(
+            m => m.VehicleId == vehicle.Id && m.Id != scheduleId && m.StartDate <= today && m.EndDate >= today, ct);
+        if (!otherCovers)
+            vehicle.Status = VehicleStatuses.Active;
+    }
+}
+
